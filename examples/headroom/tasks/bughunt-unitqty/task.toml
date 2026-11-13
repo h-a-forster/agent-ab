@@ -1,0 +1,40 @@
+prompt = """
+Our physical-quantity library `unitqty` has several bugs that users reported. Please find and
+fix the causes. README.md documents the intended behaviour (unit table, symbol lookup, unit
+expressions, conversion, arithmetic, rounding and formatting); keep all other existing
+behaviour unchanged.
+
+1. Feet and pascals are misread. `parse_quantity("6 ft").to("in")` raises `DimensionError`
+   instead of giving 72 in, and `parse_unit("Pa").dimension` is a time instead of a pressure
+   (M L^-1 T^-2), so `Quantity(1, "kPa") == Quantity(1000, "Pa")` is False. The same happens
+   when these symbols appear inside larger expressions (`ft*lb`, `Pa*s`) and with `convert`.
+   Prefixed symbols such as `dam`, `kPa`, `mPa`, `kt` and `Ma` must keep working.
+
+2. Converting into degrees Fahrenheit is wrong. `Quantity(100, "degC").to("degF")` gives
+   -155.736 degF instead of 212 degF, and `convert(0, "K", "degF")` should be -459.67.
+   Comparisons such as `Quantity(212, "degF") == Quantity(100, "degC")` and
+   `format_quantity(q, unit="degF")` are affected too. Temperature units inside compound units
+   (`degF/min`) must still convert by scale only.
+
+3. Units whose dimensions cancel are not recognised. `(Quantity(90, "km/h") *
+   Quantity(20, "min")).to("km")` raises `DimensionError` instead of giving 30 km. Adding or
+   subtracting such a product and a length, comparing them (`==`, `<`, ...), and
+   `is_dimensionless()` / `float()` on ratios like `Quantity(1, "m") / Quantity(1, "ft")` or
+   `Quantity(1, "J/N/m")` all fail in the same way, as does comparing the `Dimension` objects.
+
+4. Ties round the wrong way. `format_quantity(parse_quantity("2.345 m"), 2)` gives `"2.34 m"`
+   instead of `"2.35 m"`, `Quantity("0.5", "m").round()` gives 0 m instead of 1 m, and
+   `format(Quantity("0.25", "kg"), ".1f")` gives `"0.2 kg"` instead of `"0.3 kg"`.
+
+5. Prefixed units with exponents convert by the wrong factor.
+   `parse_quantity("2 km^2").to("m^2")` gives 2000 m^2 instead of 2000000 m^2, and
+   `Quantity(1, "m/ms").to("m/s")` gives 0.001 m/s instead of 1000 m/s. `cm^3` vs `mL`
+   comparisons, `1/ms` vs `kHz`, products like `km * km`, and `convert` are affected as well.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned and
+the rules in README.md, and a broad regression suite of the current documented behaviour. Run
+the visible tests with `python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

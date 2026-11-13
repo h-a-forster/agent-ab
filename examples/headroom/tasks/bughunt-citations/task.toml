@@ -1,0 +1,45 @@
+prompt = """
+Our bibliography library `citekit` has several bugs that users reported. Please find and fix
+the causes. README.md documents the intended behaviour; keep all other existing behaviour
+unchanged.
+
+1. Names written as "Given Family, Suffix" are misread. `parse_name("Martin Luther King, Jr.")`
+   returns `Name(given="Jr.", particle="", family="Martin Luther King", suffix="")` but should be
+   `Name("Martin Luther", "", "King", "Jr.")`. As a result the reference reads
+   `"Martin Luther King, J. (1963). ..."` instead of `"King, M. L., Jr. (1963). ..."`, the
+   citation reads `(Martin Luther King, 1963)` instead of `(King, 1963)`, the entry sorts
+   under M instead of K, and it is not recognised as the same author as
+   `"King, Jr., Martin Luther"` when the bibliography assigns 1963a/1963b. The README rule for
+   this form (including what happens if the first part already ends in a suffix) must hold.
+
+2. Accented letters are not folded. `fold("Émile")` returns `"émile"` instead of `"emile"`.
+   Consequently an author "Écrivain" sorts after "Zola" in `Bibliography.keys()` / `format()`,
+   her generated key is `crivain2020` instead of `ecrivain2020`, `title_key` keeps accents (so
+   titles like "Étude" sort after "Zeta" within a disambiguated group), and "Müller, Anna" and
+   "Muller, A." with the same year are not given 2001a/2001b.
+
+3. The et al. rules are off by one. `intext_authors` of two authors gives `"Smith et al."`
+   instead of `"Smith & Jones"` (so `Bibliography.cite` and `label` are wrong too), and
+   `reference_authors` of exactly seven authors cuts the list to six plus `et al.` although
+   seven should all be listed (only eight or more are cut). `Bibliography.reference` is
+   affected the same way.
+
+4. Year letters are handed out to works that only share their first author.
+   Entries by ["Smith, Jane", "Jones, Karl"] and ["Smith, Jane", "Lee, Al"], both 2020, get
+   `2020a` / `2020b` (in `year_label`, `reference`, `cite`, `cite_many`), but their author
+   lists differ, so both should be plain `2020`. The same happens for a single author versus
+   that author with co-authors, for three-author works that both cite as "Smith et al.", and
+   for undated works (`n.d.-a` where it should be `n.d.`).
+
+5. Abbreviated page ranges that cross a hundred or a thousand fail.
+   `format_pages("1999-03")` raises `CitationError` ("descending page range") but should give
+   `"1999–2003"`; `format_pages("195-4")` should give `"195–204"`. `page_count`, the compact
+   style, references with such pages and `cite(key, "99-2")` fail the same way.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned,
+and a broad regression suite of the documented behaviour in README.md. Run the visible tests
+with `python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

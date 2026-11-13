@@ -1,0 +1,42 @@
+prompt = """
+Our parcel rate calculator `parcelrates` has several bugs that customers reported. Please find
+and fix the causes. README.md is the specification of the intended behaviour; keep all other
+existing behaviour unchanged.
+
+1. Box sides are not rounded up. A 3 lb box of 20.3 x 14 x 10 inches is billed at 21 lb but
+   should be billed at 22: `dimensions_in` returns `(20, 14, 10)` instead of `(21, 14, 10)`.
+   Every side must be rounded up to a whole inch (a side that is already whole stays as it
+   is), metric sides too (29 x 29 x 31 cm should give `(13, 12, 12)`). The same mistake
+   shows in `dim_weight`, `billable_weight` and every size rule: a 48.2-inch side does not
+   trigger additional handling (`needs_additional_handling`, `surcharges_for`), a
+   40 x 25 x 20.1 piece is not oversize (`length_plus_girth` gives 130 instead of 132,
+   `is_oversize`), and a 108.2-inch side is accepted instead of raising `NotShippable`.
+   `quote` lines are wrong as a result.
+
+2. Zone ranges miss their last prefix. With a chart row `("300", "349", 5)`,
+   `chart.zone_for("34999")` raises `UnknownZone` instead of returning 5, and a single-prefix
+   row such as `("400", "400", 7)` never matches. Remote-area ranges have the same problem
+   (`is_remote`, so the `RAS` line is missing from `quote`), and `compare` is affected.
+
+3. Fuel is rounded piece by piece. With an 8.5% fuel card whose 1 lb price is 1005 cents, a
+   shipment of two 1 lb pieces gets `fuel` 170 and `total` 2180; the fuel must be computed
+   once on the whole shipment (8.5% of 2010 = 170.85, so 171) and the total be 2181. The
+   `FUEL` line and the totals that `compare` returns are off in the same way.
+
+4. Oversize pieces are charged additional handling as well. `Piece(60, 50, 25, 20)` is
+   oversize and `surcharges_for` returns `[("OVS", 9500), ("AHS", 1850)]`; it should be
+   `[("OVS", 9500)]` only, because oversize replaces additional handling. `quote` shows an
+   extra `AHS#i` line and too high `surcharges`, `fuel` and `total`.
+
+5. Metric weights are rounded before conversion.
+   `rated_actual_weight(Piece("2.3", 10, 10, 10, units="metric"))` returns 7, but 2.3 kg is
+   5.070626 lb, which rounds up to 6. `billable_weight`, the `weights` and `BASE#i` lines of
+   `quote`, and `compare` are affected.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned,
+and a broad regression suite of the current documented behaviour. Run the visible tests with
+`python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

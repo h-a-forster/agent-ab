@@ -1,0 +1,41 @@
+prompt = """
+Our 2D polygon toolkit `polygeo` has several bugs that users reported. Please find and fix the
+causes. README.md documents the intended behaviour (point location and boundary rules, areas
+and orientation, bounding boxes, convexity, clipping, simplification); keep all other existing
+behaviour unchanged.
+
+1. Points are misclassified when the test ray passes exactly through a vertex. For the diamond
+   `Polygon([(2, 0), (4, 2), (2, 4), (0, 2)])`, `locate(diamond, (1, 2))` returns `"outside"`
+   but the point is inside (so are `(2, 2)` and `(3, 2)`). `contains`, `count_inside` and
+   `point in polygon` give the same wrong answers. Results must not depend on the polygon's
+   orientation or starting vertex, and points on the boundary must still be reported as
+   `"boundary"`.
+
+2. Bounding boxes are wrong for negative coordinates.
+   `BBox.of([(-5, -5), (-1, -2), (-3, -4)])` returns `BBox(-5, -5, 0, 0)` instead of
+   `BBox(-5, -5, -1, -2)`, and `Polygon.bbox()` has the same problem for a polygon lying
+   entirely at negative x or negative y.
+
+3. Convex polygons with collinear vertices are rejected.
+   `Polygon([(0, 0), (2, 0), (4, 0), (4, 4), (0, 4)]).is_convex()` returns False (a square with
+   an extra vertex in the middle of its bottom edge), so `clip_convex(subject, that_polygon)`
+   raises `ValueError` instead of clipping. Degenerate (zero-area) polygons must still not
+   count as convex.
+
+4. Distances to segments ignore the segment's ends. `point_segment_distance((12, 0), (0, 0),
+   (10, 0))` returns 0.0 instead of 2.0. As a result `simplify([(0, 0), (4, 0), (12, 0.5),
+   (10, 0)], 1)` drops the point `(12, 0.5)` that lies about 2.06 away from the segment, and
+   `Polygon.distance_to_boundary` and `simplify_polygon` are wrong in the same way.
+
+5. Centroids of clockwise polygons come out mirrored. `Polygon([(0, 0), (0, 4), (4, 4),
+   (4, 0)]).centroid()` returns `(-2, -2)` instead of `(2, 2)`; any clockwise polygon is
+   affected, including the result of `reversed()` and clipping results that keep a clockwise
+   subject's orientation.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned and
+the rules in README.md, and a broad regression suite of the current documented behaviour. Run
+the visible tests with `python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]
