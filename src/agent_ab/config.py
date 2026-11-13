@@ -324,6 +324,21 @@ def _optional_dir(path: Path, label: str) -> Path | None:
     return path
 
 
+def _wrong_dirs(task_dir: Path, label: str) -> tuple[Path, ...]:
+    """The overlays under ``wrong/``, sorted by name; each entry must be a directory."""
+    wrong = _optional_dir(task_dir / "wrong", label)
+    if wrong is None:
+        return ()
+    entries = sorted(p for p in wrong.iterdir() if p.name not in _IGNORED_NAMES)
+    files = [p.name for p in entries if not p.is_dir()]
+    if files:
+        raise ConfigError(
+            f"wrong/ must hold one directory per wrong solution, found files: {', '.join(files)}",
+            label,
+        )
+    return tuple(entries)
+
+
 def _safe_relpath(value: str, t: _Table, key: str) -> str:
     """Normalise a relative path that must stay inside its base directory (posix form)."""
     if not value.strip():
@@ -404,6 +419,7 @@ def _load_task(task_dir: Path, label: str) -> Task:
         repo=_optional_dir(task_dir / "repo", label),
         checks=_optional_dir(task_dir / "checks", label),
         solution=_optional_dir(task_dir / "solution", label),
+        wrong=_wrong_dirs(task_dir, label),
         setup=_command(t, "setup", required=False),
         timeout_s=t.number("timeout_s", None),
         check_timeout_s=t.number("check_timeout_s", None),
