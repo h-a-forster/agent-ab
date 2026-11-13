@@ -460,10 +460,16 @@ def test_claude_models_single_multiple_and_missing(tmp_path):
     assert claude_parse(tmp_path, result_with_usage(None)).models is None
 
 
+def real_stream(tmp_path: Path) -> str:
+    """The captured stream, run in the workspace of ``make_ctx(tmp_path, ...)``."""
+    stream = fixture("claude_real_stream.jsonl")
+    return stream.replace('"/tmp/agent-ab/workspace"', json.dumps(str(tmp_path / "ws")))
+
+
 def test_claude_real_stream_fixture(tmp_path):
     # Captured from claude 2.1.296 (haiku-5-5, --output-format stream-json --verbose);
     # ids and paths replaced.
-    u = claude_parse(tmp_path, fixture("claude_real_stream.jsonl"))
+    u = claude_parse(tmp_path, real_stream(tmp_path))
     assert u.infra_error is None and u.final_message == "OK"
     assert u.models == ["claude-haiku-5-5"]
     assert u.agent_version == "2.1.296"
@@ -477,7 +483,7 @@ def test_claude_real_stream_fixture(tmp_path):
 
 
 def test_claude_init_file_has_no_paths_or_ids(tmp_path):
-    claude_parse(tmp_path, fixture("claude_real_stream.jsonl"))
+    claude_parse(tmp_path, real_stream(tmp_path))
     text = (tmp_path / "art" / INIT_FILE).read_text(encoding="utf-8")
     data = json.loads(text)
     for key in ("cwd", "session_id", "uuid", "scratchpad_path", "messaging_socket_path"):
@@ -523,7 +529,7 @@ def test_summarise_init_handles_odd_shapes():
 
 
 def test_claude_init_found_in_head_of_large_stdout(tmp_path):
-    lines = fixture("claude_real_stream.jsonl").splitlines()
+    lines = real_stream(tmp_path).splitlines()
     init_at = next(i for i, ln in enumerate(lines) if '"subtype":"init"' in ln)
     chatter = json.dumps({"type": "assistant", "message": {"content": "x" * 100_000}})
     # More than the 16 MB tail limit, so the init event is outside the part read for the result.
@@ -537,7 +543,7 @@ def test_claude_init_found_in_head_of_large_stdout(tmp_path):
 
 
 def test_claude_capture_init_disabled_or_absent(tmp_path):
-    stdout = fixture("claude_real_stream.jsonl")
+    stdout = real_stream(tmp_path)
     spec = AgentSpec(adapter="claude-code", options={"capture_init": False})
     u = ClaudeCodeAdapter().parse(make_ctx(tmp_path, spec), proc_result(tmp_path, stdout))
     assert u.agent_init is None and u.agent_version is None and u.models
@@ -674,6 +680,22 @@ def test_claude_private_config_dir_is_not_a_leak(tmp_path):
     stdout = stream_with_init(memory_paths={"auto": str(config / "projects" / "p" / "memory")})
     u = claude_parse(tmp_path, stdout)
     assert u.agent_init["config_leaks"] == [] and u.infra_error is None
+
+
+def test_claude_transcript_of_another_workspace_is_not_a_breach(tmp_path):
+    # Two sessions sharing an artifacts directory: this attempt reads the other's init event,
+    # whose memory lies in the other trial's private config directory.
+    other = tmp_path / "other-ws"
+    memory = str(config_dir(other) / "projects" / "p" / "memory")
+    stdout = stream_with_init(cwd=str(other), memory_paths={"auto": memory})
+    u = claude_parse(tmp_path, stdout)
+    assert not u.isolation_breach and u.leak_check == "unverified"
+    assert "another process" in u.infra_error and str(tmp_path) not in u.infra_error
+    # The same event in this attempt's own workspace is clean.
+    ws = tmp_path / "ws"
+    stdout = stream_with_init(cwd=str(ws), memory_paths={"auto": memory.replace("other-ws", "ws")})
+    u = claude_parse(tmp_path, stdout)
+    assert u.leak_check == "clean" and u.infra_error is None
 
 
 def fake_cli(tmp_path, body: str) -> str:

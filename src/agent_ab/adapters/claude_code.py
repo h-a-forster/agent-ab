@@ -182,6 +182,15 @@ def _inside(path: str, root: str) -> bool:
     return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
 
 
+def _same_dir(a: str, b: str | Path) -> bool:
+    if _norm(a) == _norm(str(b)):
+        return True
+    try:
+        return _norm(os.path.realpath(a)) == _norm(os.path.realpath(b))
+    except (OSError, ValueError):
+        return False
+
+
 def _describe(path: str) -> str:
     """A path reduced to its last component and whether it is in the home directory, so records
     stay free of user names (which also appear in encoded project directory names)."""
@@ -641,6 +650,19 @@ class ClaudeCodeAdapter(Adapter):
             return
         # From the raw event: init.json and the summary have no absolute paths left to check.
         isolated = ctx.spec.options.get("isolation", True)
+        cwd = event.get("cwd")
+        if _is_path(cwd) and not _same_dir(cwd, ctx.workspace):
+            # Not this attempt's transcript: the agent runs in its workspace, so another process
+            # wrote this file (two sessions sharing an artifacts directory). Its paths say nothing
+            # about this attempt's isolation, and judging them would report a false breach.
+            usage.leak_check = "unverified"
+            if usage.infra_error is None:
+                usage.infra_error = (
+                    "the transcript's init event is from another working directory "
+                    f"({_describe(cwd)}), so another process wrote to this attempt's agent.stdout; "
+                    "run one session per run or artifacts directory"
+                )
+            return
         allowed = [ctx.workspace, config_dir(ctx.workspace)] if isolated else [ctx.workspace]
         leaks = config_leaks(event, allowed)
         # memory_paths is what the check reads: with it gone or renamed, nothing was checked.
