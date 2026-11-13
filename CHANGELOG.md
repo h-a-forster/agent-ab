@@ -7,6 +7,16 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Public API for studies that run Claude Code outside an experiment (stability promise and docs
+  still to come): `agent_ab.claude.run` runs one isolated `claude -p` trial and returns a
+  `TrialResult` (usage, transcript path, the CLI's result event, a `failure` class), with
+  transcript helpers `iter_events`, `tool_uses`, `assistant_texts` and `parse_output`;
+  `agent_ab.testing.FakeClaude` is a fake `claude` CLI for tests, also as the `fake_claude`
+  fixture of `agent_ab.pytest_plugin`; `agent_ab.stats` gains `paired_swap_test` (any paired
+  statistic), `pair_by_task` and `paired_summary`.
+- Tasks may carry wrong-but-plausible solutions under `wrong/<name>/`; `validate --tasks`
+  requires the check to fail with each of them.
+
 - `claude-code` option `isolation`, on by default: each trial gets an empty
   `CLAUDE_CONFIG_DIR` beside its workspace (removed after the agent exits) and an allow-listed
   environment (option `pass_env` adds names), and the raw init event is checked for memory or
@@ -26,6 +36,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   trial's retries.
 
 ### Changed
+
+- `agent_ab.stats` helpers raise `ValueError` on NaN or infinite input instead of returning NaN
+  intervals.
+- An init event from another working directory (another process writing the same
+  `agent.stdout`) is an infrastructure error with an unverified leak check, not an isolation
+  breach. Two sessions sharing an artifacts directory produced false breaches.
 
 - `claude-code` no longer uses your saved login by default: set `ANTHROPIC_API_KEY` or
   `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`), or set `isolation = false`.

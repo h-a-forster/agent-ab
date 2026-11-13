@@ -6,13 +6,20 @@ independent would overstate precision. Hence pass rates are task-macro means wit
 (task-level) bootstrap, and arms are compared with paired statistics over per-task differences
 (a bootstrap CI and a sign-flip permutation test). Everything is stdlib-only and deterministic
 for a given seed.
+
+The names in ``__all__`` are a stable public API (see ``docs/api.md``): studies import them
+instead of copying. Their contracts: inputs are finite numbers (NaN or infinity raises
+``ValueError``); empty input gives a NaN p-value or an all-None ``Interval``; one paired unit
+gives the estimate with None bounds; ``rng`` is a ``random.Random``, an int or str seed, or None
+(seed 0), so results are reproducible.
 """
 
 from __future__ import annotations
 
 import math
 import random
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from statistics import NormalDist, fmean
 
 from .model import (
@@ -27,11 +34,16 @@ from .model import (
 from .store import _cost, breach_counts, is_done, stored_max_retries
 
 __all__ = [
-    "analyze",
+    "Interval",
+    "Paired",
+    "PairedSummary",
     "bootstrap_mean_ci",
     "holm",
+    "pair_by_task",
     "paired_bootstrap_diff",
     "paired_ratio_ci",
+    "paired_summary",
+    "paired_swap_test",
     "sign_flip_test",
     "wilson_interval",
 ]
@@ -48,6 +60,13 @@ _FEW_TASKS = 20
 _MAX_SKIPPED_FRACTION = 0.05
 
 RngLike = random.Random | int | str | None
+
+
+def _finite(values: Iterable[float | int], what: str = "values") -> list[float]:
+    out = [float(v) for v in values]
+    if not all(math.isfinite(v) for v in out):
+        raise ValueError(f"{what} must be finite numbers (no NaN or infinity)")
+    return out
 
 
 def _rng(rng: RngLike) -> random.Random:
@@ -150,7 +169,7 @@ def bootstrap_mean_ci(
 
     Empty input gives an all-None interval; a single value gives the estimate with None bounds.
     """
-    vals = [float(v) for v in values]
+    vals = _finite(values)
     n = len(vals)
     if n == 0:
         return Interval(None, None, None)
@@ -175,7 +194,7 @@ def paired_bootstrap_diff(
     """Percentile bootstrap CI for ``mean(b - a)``, resampling pairs (tasks) together."""
     if len(a) != len(b):
         raise ValueError("paired samples must have equal length")
-    diffs = [float(y) - float(x) for x, y in zip(a, b, strict=True)]
+    diffs = [y - x for x, y in zip(_finite(a), _finite(b), strict=True)]
     return bootstrap_mean_ci(diffs, n_boot=n_boot, alpha=alpha, rng=rng)
 
 
@@ -207,8 +226,8 @@ def _paired_ratio_counted(
     """``paired_ratio_ci`` plus the fraction of resamples skipped for a zero denominator."""
     if len(a) != len(b):
         raise ValueError("paired samples must have equal length")
-    xa = [float(v) for v in a]
-    xb = [float(v) for v in b]
+    xa = _finite(a)
+    xb = _finite(b)
     n = len(xa)
     if n == 0:
         return Interval(None, None, None), 0.0
@@ -239,7 +258,7 @@ def sign_flip_test(
     differences are non-zero, otherwise Monte Carlo with the ``(hits + 1) / (n + 1)`` correction
     (which keeps the test valid). All-zero input gives 1.0; empty input gives NaN.
     """
-    vals = [float(d) for d in diffs]
+    vals = _finite(diffs, "diffs")
     n = len(vals)
     if n == 0:
         return math.nan
@@ -279,6 +298,132 @@ def holm(pvalues: Sequence[float | None]) -> list[float | None]:
         running = max(running, min(1.0, (m - rank) * p))
         out[i] = running
     return out
+
+
+def paired_swap_test(
+    a: Sequence[float],
+    b: Sequence[float],
+    statistic: Callable[[list[float], list[float]], float] | None = None,
+    *,
+    null: float = 0.0,
+    n_perm: int = 20000,
+    rng: RngLike = None,
+) -> float:
+    """Two-sided paired permutation test for any statistic of two paired samples.
+
+    Under the null the arms are exchangeable within each pair, so each pair's two values are
+    swapped with probability 1/2. ``statistic(a, b)`` defaults to ``mean(b) - mean(a)`` (then
+    this equals :func:`sign_flip_test` on ``b - a``); for a ratio of means pass e.g.
+    ``lambda a, b: math.log(fmean(b) / fmean(a))``. The p-value is the share of swap patterns
+    whose ``|statistic - null|`` reaches the observed one: exact when at most 16 pairs differ,
+    otherwise Monte Carlo with the ``(hits + 1) / (n + 1)`` correction. A statistic that raises
+    ``ZeroDivisionError`` or returns NaN on a pattern counts that pattern as not reaching the
+    observed value. Empty input gives NaN; no differing pair gives 1.0.
+    """
+    xa, xb = _finite(a, "a"), _finite(b, "b")
+    if len(xa) != len(xb):
+        raise ValueError("paired samples must have equal length")
+    if not xa:
+        return math.nan
+    if statistic is None:
+
+        def statistic(u: list[float], v: list[float]) -> float:
+            return (math.fsum(v) - math.fsum(u)) / len(u)
+
+    observed = statistic(list(xa), list(xb))
+    if not math.isfinite(observed):
+        raise ValueError("the statistic is not finite on the observed data")
+    threshold = abs(observed - null) - _TIE_TOL
+    differ = [i for i in range(len(xa)) if xa[i] != xb[i]]
+    if not differ:
+        return 1.0
+
+    def reaches(mask: int | list[bool]) -> bool:
+        u, v = list(xa), list(xb)
+        for j, i in enumerate(differ):
+            if (mask >> j) & 1 if isinstance(mask, int) else mask[j]:
+                u[i], v[i] = v[i], u[i]
+        try:
+            value = statistic(u, v)
+        except ZeroDivisionError:
+            return False
+        return math.isfinite(value) and abs(value - null) >= threshold
+
+    if len(differ) <= _EXACT_MAX_NONZERO:
+        total = 1 << len(differ)
+        return sum(reaches(m) for m in range(total)) / total
+    r = _rng(rng)
+    hits = sum(reaches([r.random() < 0.5 for _ in differ]) for _ in range(n_perm))
+    return (hits + 1) / (n_perm + 1)
+
+
+@dataclass(frozen=True)
+class Paired:
+    """Per-task means of two arms over the tasks both have (see :func:`pair_by_task`)."""
+
+    tasks: list[str]  # sorted
+    a: list[float]
+    b: list[float]
+    only_a: list[str]  # tasks with values in one arm only, sorted; left out of the pairs
+    only_b: list[str]
+
+
+def pair_by_task(a: Mapping[str, Sequence[float]], b: Mapping[str, Sequence[float]]) -> Paired:
+    """Pair two arms by task: each task's value is the mean of its trials (e.g. 0/1 outcomes
+    over repeats), so tasks, not trials, are the unit. Tasks with no values in an arm count as
+    missing from it."""
+    ma = {t: fmean(_finite(v)) for t, v in a.items() if len(v)}
+    mb = {t: fmean(_finite(v)) for t, v in b.items() if len(v)}
+    both = sorted(set(ma) & set(mb))
+    return Paired(
+        tasks=both,
+        a=[ma[t] for t in both],
+        b=[mb[t] for t in both],
+        only_a=sorted(set(ma) - set(mb)),
+        only_b=sorted(set(mb) - set(ma)),
+    )
+
+
+@dataclass(frozen=True)
+class PairedSummary:
+    n: int  # pairs
+    mean_a: float | None
+    mean_b: float | None
+    diff: Interval  # mean(b - a) with a paired percentile bootstrap CI
+    p_value: float  # two-sided sign-flip test of mean(b - a) == 0; NaN when n == 0
+    better: int  # pairs with b > a
+    worse: int
+    tied: int
+
+
+def paired_summary(
+    a: Sequence[float],
+    b: Sequence[float],
+    *,
+    alpha: float = 0.05,
+    n_boot: int = 10000,
+    n_perm: int = 20000,
+    rng: RngLike = None,
+) -> PairedSummary:
+    """The standard paired comparison of ``b`` against ``a`` (e.g. the ``a`` and ``b`` of
+    :func:`pair_by_task`): difference of means with a bootstrap CI, a sign-flip p-value and the
+    counts of better, worse and tied pairs. The bootstrap and the test draw from separate
+    streams derived from ``rng``, so each is reproducible on its own."""
+    xa, xb = _finite(a, "a"), _finite(b, "b")
+    if len(xa) != len(xb):
+        raise ValueError("paired samples must have equal length")
+    base = _rng(rng).random() if isinstance(rng, random.Random) else rng
+    diffs = [y - x for x, y in zip(xa, xb, strict=True)]
+    return PairedSummary(
+        n=len(xa),
+        mean_a=fmean(xa) if xa else None,
+        mean_b=fmean(xb) if xb else None,
+        diff=paired_bootstrap_diff(xa, xb, n_boot=n_boot, alpha=alpha, rng=f"boot:{base}"),
+        p_value=sign_flip_test(diffs, n_perm=n_perm, rng=f"perm:{base}"),
+        better=sum(d > 0 for d in diffs),
+        worse=sum(d < 0 for d in diffs),
+        tied=sum(d == 0 for d in diffs),
+    )
 
 
 # --------------------------------------------------------------------------- analysis
