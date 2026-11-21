@@ -6,6 +6,7 @@
 | [`claude-code/`](claude-code/experiment.toml) | Template: does telling Claude Code not to write tests change pass rate and cost? |
 | [`codex/`](codex/experiment.toml) | Template: Codex reasoning effort `low` vs `high`. |
 | [`tasks/`](tasks/) | Fifty Python tasks in four groups (see [Tasks](#tasks)). |
+| [`headroom/`](headroom/experiment.toml) | 54 harder tasks in five kinds (`bughunt`, `spec`, `extend`, `perf`, `data`), each with hidden checks and three to five wrong-but-plausible solutions. No reference `solution/` yet and uncalibrated: no model pass rate has been measured. |
 
 ```sh
 agent-ab validate examples/quickstart/experiment.toml --tasks

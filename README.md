@@ -182,7 +182,8 @@ agent-ab run experiment.toml --resume runs/tdd-instructions-20260101-120000
 
 `agent-ab init` also writes `experiment.claude-code.toml`, a commented template. Task
 format: [docs/tasks.md](docs/tasks.md). Codex and other agents:
-[docs/adapters.md](docs/adapters.md).
+[docs/adapters.md](docs/adapters.md). Python API (one isolated `claude -p` trial, a
+fake CLI for tests, paired statistics): [docs/api.md](docs/api.md).
 
 ## Reading results
 
