@@ -253,6 +253,7 @@ configuration error, `130` interrupted. Set `AGENT_AB_DEBUG=1` for tracebacks.
 
 ## Documentation
 
+- [Python API](docs/api.md)
 - [Configuration](docs/configuration.md)
 - [Tasks](docs/tasks.md)
 - [Adapters](docs/adapters.md)
