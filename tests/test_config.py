@@ -234,6 +234,27 @@ def test_task_without_optional_dirs(tmp_path: Path):
     assert task.check == ("{python}", "-m", "unittest")
 
 
+HEADROOM = Path(__file__).resolve().parents[1] / "examples" / "headroom" / "tasks"
+
+
+def test_headroom_suite_is_complete():
+    """Structural guard for the headroom suite (no check runs): every task loads with a prompt,
+    a repo, hidden checks and at least three wrong-but-plausible overlays, none of them empty."""
+
+    def nonempty(d: Path | None) -> bool:
+        return d is not None and any(p.is_file() for p in d.rglob("*"))
+
+    tasks = [load_task(p.parent) for p in sorted(HEADROOM.glob("*/task.toml"))]
+    assert len(tasks) >= 54
+    for task in tasks:
+        assert task.prompt.strip(), task.id
+        assert nonempty(task.repo), task.id
+        assert nonempty(task.checks), task.id
+        assert len(task.wrong) >= 3, task.id
+        assert all(nonempty(w) for w in task.wrong), task.id
+        assert task.solution is None or nonempty(task.solution), task.id
+
+
 def test_tasks_sorted_and_glob_semantics(tmp_path: Path):
     for tid in ("b", "a", "c.2"):
         make_task(tmp_path, tid)

@@ -1,0 +1,48 @@
+prompt = """
+Our hourly payroll library `payroll` has several bugs that users reported. Please find and fix
+the causes. README.md is the specification of the intended behaviour; keep all other existing
+behaviour unchanged. (2026-11-16 is a Monday.)
+
+1. Weekly overtime is too high for anyone who also earns daily overtime. Five 10-hour days,
+   `2026-11-16` to `2026-11-20`, `07:00-17:00`, default `OvertimeRules()`: `classify_weeks`
+   reports regular 1920 / overtime 1080 minutes, with Friday entirely overtime. Expected regular
+   2400 / overtime 600, every day 480 regular + 120 overtime, because daily overtime minutes do
+   not count towards the 40-hour weekly threshold. `period_totals`, `pay_lines` and
+   `compute_payslip` are wrong the same way, also when the weekly threshold is crossed part-way
+   through a day or after a day with double time.
+
+2. The weekend differential ignores the calendar date of the minutes on overnight shifts. With
+   `Differentials(night_cents_per_hour=150, weekend_cents_per_hour=200)`, a Friday shift
+   `2026-11-20 22:00-06:00` gives `differential_minutes` = `{"night": 480, "weekend": 0}`;
+   expected `{"night": 120, "weekend": 360}` (Saturday's minutes are weekend minutes and the
+   weekend rate is higher). A Sunday shift `2026-11-22 20:00-04:00` gives `{"night": 0,
+   "weekend": 480}`; expected `{"night": 240, "weekend": 240}`. `differential_pay` and the
+   `night` / `weekend` lines of `pay_lines` and `compute_payslip` are affected too.
+
+3. Workweeks that do not start on Monday are wrong. `week_of(date(2026, 11, 16), 6)` returns
+   2026-11-22 but should return 2026-11-15 (the Sunday on or before). Seven 8-hour days from
+   Sunday 2026-11-15 to Saturday 2026-11-21 with `OvertimeRules(week_start=6)` come out of
+   `classify_weeks` as two weeks with 480 overtime minutes in total; expected one week starting
+   2026-11-15 with 960 overtime minutes. Any `week_start` other than 0 is affected, in
+   `week_of`, `classify_weeks`, `period_totals`, `pay_lines` and `compute_payslip`.
+
+4. Period tax is sometimes a cent off. With brackets `[Bracket(1_000_000, "0.10"),
+   Bracket(4_000_000, "0.22"), Bracket(None, "0.35")]`, `period_tax(38_504, brackets, 26)`
+   returns 3856 but should be 3855 (the exact annual tax 100,242.88 divided by 26 is
+   3855.495...). `period_tax(83_334, brackets, 12)` gives 8334 instead of 8333, and
+   `compute_payslip` shows the same wrong tax. `annual_tax` itself must keep returning the
+   annual tax rounded to a whole cent as an `int`.
+
+5. Year-to-date totals leak between calls. `compute_payslip(shifts, 37_500,
+   deductions=[Deduction("retirement", True, percent="10", annual_cap=50_000)])` for one 8-hour
+   shift deducts 30,000 the first time, 20,000 the second time and 0 the third, although no `ytd`
+   was passed (expected 30,000 every time). When a `ytd` dict is passed, the caller's dict is
+   changed afterwards. `deduction_amounts` behaves the same way, with and without `ytd`.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned,
+and a broad regression suite of the behaviour README.md documents. Run the visible tests with
+`python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

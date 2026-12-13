@@ -60,6 +60,8 @@ class Task:
     repo: Path | None = None  # starting files (task_dir/repo), copied into the workspace
     checks: Path | None = None  # hidden files (task_dir/checks), copied in only for the check
     solution: Path | None = None  # reference solution overlay (task_dir/solution), optional
+    # Wrong-but-plausible solution overlays (task_dir/wrong/<name>); validate requires each to fail.
+    wrong: tuple[Path, ...] = ()
     setup: Command | None = None  # runs in the workspace before the agent; failure = infra error
     timeout_s: float | None = None  # overrides the experiment's agent timeout
     check_timeout_s: float | None = None  # overrides the experiment's check timeout

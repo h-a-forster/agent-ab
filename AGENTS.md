@@ -49,9 +49,9 @@ CI (`.github/workflows/ci.yml`) also builds the wheel and runs the offline demo 
 
 ## Status
 
-Updated: 2026-11-06 (v0.1.1 prepared on branch `polish-2026-10-30`, not tagged; trial isolation
-added after it, unreleased, notes in `docs/release-notes-0.2.0.md`). Open work is in
-`backlog.md`.
+Updated: 2026-11-21 (v0.1.1 prepared on main, not tagged; trial
+isolation, the public API and the headroom suite added after it, unreleased, notes in
+`docs/release-notes-0.2.0.md`).
 
 - v0.1.0 (2026-10-10); since then clean-copy grading, verified unittest outcomes, model and
   CLI-version recording, 40 more example tasks, and four example runs (two calibration
@@ -66,6 +66,17 @@ added after it, unreleased, notes in `docs/release-notes-0.2.0.md`). Open work i
 - Trial isolation for `claude-code` (unreleased, on by default): empty `CLAUDE_CONFIG_DIR` per
   trial, allow-listed environment, workspaces outside the home directory, a pre-run check of
   the workspace root's parents, and a leak check of the raw init event
-  (`docs/adapters.md#isolation`). Checked against the real CLI without a credential, not yet
-  in an authenticated trial.
+  (`docs/adapters.md#isolation`). Two authenticated Haiku trials on Windows (2026-11-09) found
+  no leaks; not yet checked on Linux or macOS.
+- Public API (unreleased): `agent_ab.claude.run`, `agent_ab.testing.FakeClaude` with the
+  `agent_ab.pytest_plugin` fixture, and `agent_ab.stats`, documented with a stability promise
+  in `docs/api.md`.
+- Headroom suite (`examples/headroom/`, unreleased): 54 tasks with hidden checks and `wrong/`
+  overlays, checked structurally by `tests/test_config.py`. None has a `solution/` yet, so no
+  check is shown satisfiable from its prompt; blind references and calibration are open.
+  `agent-ab validate examples/headroom/experiment.toml --tasks --jobs 4` (about 10 minutes,
+  not run by CI): every check fails on `repo/` and with every `wrong/` overlay. Prompts that
+  may be ambiguous: `spec-auction` (spelling of the clearing price), `data-addrnorm`
+  (a remainder that is only a region code; range forms), `data-bankstmt` (closing balance
+  without an opening one).
 - Not published to PyPI; install is from GitHub.

@@ -1,0 +1,43 @@
+prompt = """
+Our loyalty-points library `loyalty` has several bugs that users reported. Please find and fix
+the causes. README.md documents the intended behaviour; keep all other existing behaviour
+unchanged. All dates are `datetime.date` values passed in as arguments.
+
+1. Tier status counts one day too many. A member who spent 600.00 (60000 cents, electronics)
+   on 2023-01-01 is still `"silver"` in `tier_on(date(2024, 1, 1))` and `qualifying_spend`
+   still returns 60000 for that date; the window is the 365 days ending on the date, so on
+   2024-01-01 the spend should be 0 and the tier `"bronze"`. `next_tier_gap`, `statement`,
+   and the multiplier a purchase on 2024-01-02 earns at (`purchase`, `preview`) are affected.
+
+2. Half points are rounded to even instead of away from zero. A bronze purchase of
+   `[("grocery", 4250), ("fuel", 3000)]` earns 102 points; it should be 103 (42.5 -> 43).
+   `quote([("grocery", 1000)], "silver")` gives 12 instead of 13, `round_half_away` and
+   `line_points` are wrong for exact halves, and refunds should mirror purchases: refunding
+   250 cents of grocery at multiplier 1 must take back -3 points, not -2.
+
+3. Points cannot be used on their expiry date. Points earned on 2024-01-15 expire on
+   2025-01-31 and should be usable through that day, but `balance(date(2025, 1, 31))` is 0,
+   `redeem` on that day raises `InsufficientPoints`, `expiring(date(2025, 1, 31), 0)` is empty
+   (should list `(2025-01-31, 600)` for a 600-point lot), statements on that day are wrong,
+   and a bonus awarded with `valid_days=1` can never be used.
+
+4. Redemptions use the wrong points first. With 600 points earned on 2024-01-10 (expiring
+   2025-01-31) and a 500-point bonus awarded 2024-02-01 for 30 days (expiring 2024-03-01),
+   `redeem(date(2024, 2, 10), 500)` consumes the purchase points, so on 2024-03-02 the
+   balance is 100 instead of 600. Points must be consumed earliest expiry first. Point
+   deductions from `refund` follow the same order and are affected too.
+
+5. Reversed redemptions come back with a fresh expiry. After
+   `reverse_redemption(d, rid)` the points reappear as new points expiring 12 months after
+   the reversal date; they must go back to the lots they were taken from with their original
+   expiry dates (so `expiring` lists the original dates, and points whose lot already expired
+   stay expired: reversing a redemption of a bonus that has since lapsed must not raise the
+   balance).
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned,
+and a broad regression suite of the documented behaviour in README.md. Run the visible tests
+with `python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

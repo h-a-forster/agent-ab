@@ -1,0 +1,49 @@
+prompt = """
+Our course gradebook package `gradebook` has several bugs that instructors reported. Please find
+and fix the causes. README.md is the specification of the intended behaviour; keep all other
+existing behaviour unchanged. In the examples, `DUE = datetime(2026, 3, 2, 23, 59)` and the
+categories use the default late policy (10% of the points possible per late day, at most 5 late
+days) unless stated otherwise.
+
+1. Late days are undercounted once work is more than a day late. A 10-point homework due at
+   `DUE`, scored 9 and handed in 30 hours late (`DUE + timedelta(hours=30)`), gets
+   `effective_points` 8 but should get 7: `late_days(DUE + timedelta(hours=30), DUE)` returns 1,
+   but late days are *started* 24-hour periods, so it should be 2 (exactly 24 hours late is
+   still 1 day, 24 hours and one second is 2). The same miscount shows in `gb.late_days`, in
+   the cut-off to zero (a submission 5 days and 2 hours late should earn 0 under the default
+   maximum of 5 late days, but it is only penalised), in `category_percent` / `final_percent`,
+   and in the cells of `export_csv`.
+
+2. Drop-lowest drops the wrong assignment when assignments have different point totals. In a
+   category with `drop_lowest=1`, Q1 scored 8/10 (80%) and Q2 scored 15/20 (75%):
+   `gb.dropped(student, "Quizzes")` returns `["Q1"]` and `category_percent` is 75, but the
+   lowest *percentage* should be dropped, giving `["Q2"]` and 80. `final_percent` and `letter`
+   are affected too.
+
+3. Excused work is not ignored as documented. (a) Labs (weight 20) with its only lab excused
+   and Exams (weight 80) at 90/100: `category_percent(student, "Labs")` is 0 and
+   `final_percent` is 72.00; expected `None` for Labs and 90.00, with the weights renormalised
+   over the categories that have graded work. (b) Quizzes with `drop_lowest=2`, Q1 excused, Q2
+   5/10 and Q3 9/10 (all 10 points): `dropped` returns `["Q2", "Q3"]` and `category_percent`
+   is 0; expected `["Q2"]` and 90, because an excused assignment does not count towards the
+   drop limit. `letter`, `class_report` and `export_csv` show the same wrong numbers.
+
+4. Rounding is not half-up. A student whose only category scores 866.65/1000 gets
+   `final_percent` 86.66 but should get 86.67 (ROUND_HALF_UP to 2 places). `round2`,
+   `class_report`'s `mean` and `median` (finals 80.00 and 80.25 give mean 80.12 instead of
+   80.13), and the `export_csv` cells (a score of 7.125 prints as `7.12` instead of `7.13`)
+   are affected too.
+
+5. Letters disagree with the displayed percent. A student at 899.96/1000 has `final_percent`
+   90.00 but `letter` returns "B+"; it should be "A-", because the letter is taken from the
+   rounded final percent. The `class_report` distribution counts that student under "B+" as
+   well, and `class_report`'s student rows and the `export_csv` letter column must agree with
+   `letter`.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned,
+and a broad regression suite of the current documented behaviour. Run the visible tests with
+`python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

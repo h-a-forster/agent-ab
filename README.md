@@ -182,7 +182,8 @@ agent-ab run experiment.toml --resume runs/tdd-instructions-20260101-120000
 
 `agent-ab init` also writes `experiment.claude-code.toml`, a commented template. Task
 format: [docs/tasks.md](docs/tasks.md). Codex and other agents:
-[docs/adapters.md](docs/adapters.md).
+[docs/adapters.md](docs/adapters.md). Python API (one isolated `claude -p` trial, a
+fake CLI for tests, paired statistics): [docs/api.md](docs/api.md).
 
 ## Reading results
 
@@ -252,6 +253,7 @@ configuration error, `130` interrupted. Set `AGENT_AB_DEBUG=1` for tracebacks.
 
 ## Documentation
 
+- [Python API](docs/api.md)
 - [Configuration](docs/configuration.md)
 - [Tasks](docs/tasks.md)
 - [Adapters](docs/adapters.md)

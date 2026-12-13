@@ -1,0 +1,42 @@
+prompt = """
+Our subtitle toolkit `subkit` (SRT and WebVTT) has several bugs that users reported. Please find
+and fix the causes. README.md is the specification of the intended behaviour; keep all other
+existing behaviour unchanged.
+
+1. Timestamps with a short fraction are read wrongly. `parse_time("00:00:01,5")` returns 1005
+   but should return 1500, and `parse_time("00:01.25")` returns 1025 instead of 1250 (the
+   fraction is a decimal fraction of a second). SRT and WebVTT files containing such timestamps
+   come out wrong through `parse_srt`, `parse_vtt`, `parse_timing`, `load`, `srt_to_vtt` and
+   `vtt_to_srt`.
+
+2. Retiming does not round exact half milliseconds up. `scale([Cue(1003, 2001, "a")], "1.5")`
+   gives a cue starting at 1504, but 1504.5 must round up to 1505. `convert_fps([Cue(12, 36,
+   "a")], 25, 24)` gives `(12, 38)` instead of `(13, 38)`. It also happens with an `anchor`, and
+   `scale([Cue(0, 2, "a")], "0.25")` drops the cue although its end (0.5 ms) should round to 1,
+   giving `Cue(0, 1, "a")`.
+
+3. Closing tags are counted as visible text. `visible_length("<i>abc</i>")` returns 7 instead
+   of 3, so `wrap_text("<i>The quick brown fox jumps over the lazy dog</i>", 30)` breaks after
+   "jumps" instead of giving `"<i>The quick brown fox\\njumps over the lazy dog</i>"`.
+   `strip_tags`, `chars_per_second`, `lint` (too_fast and line_too_long) and `wrap_cues` are
+   affected by the same problem, which also affects other tags that README.md defines, such as
+   WebVTT timestamp tags like `<00:00:01.000>`.
+
+4. Files saved with a byte order mark do not load. `parse_srt` raises `ValueError` for SRT text
+   starting with `\\ufeff`, and `detect_format` raises `ValueError` for both SRT and WebVTT text
+   starting with it (expected `"srt"` / `"vtt"`). `load` and `srt_to_vtt` fail the same way, with
+   `\\n` or `\\r\\n` line endings.
+
+5. Cues that start at the same time come out in the wrong order.
+   `sort_cues([Cue(1000, 3000, "A"), Cue(1000, 2000, "B")])` keeps `A` first, but the cue that
+   ends earlier must come first. `dump_srt` numbers them the wrong way round, and
+   `fix_overlaps` combines them into text `"A\\nB"` instead of `"B\\nA"`. `dump_vtt`,
+   `merge_repeats`, `split_long`, `shift`, `scale` and `lint` are affected too.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned,
+and a broad regression suite of the behaviour README.md documents. Run the visible tests with
+`python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

@@ -285,14 +285,15 @@ def build_parser() -> argparse.ArgumentParser:
         "validate",
         help="check a config and, with --tasks, every task",
         description="Load and check an experiment config. With --tasks, run each "
-        "task's check on the untouched repo (must fail) and on "
-        "repo + solution (must pass).",
+        "task's check on the untouched repo (must fail), on "
+        "repo + solution (must pass) and on repo + each wrong/ solution (must fail).",
     )
     p.add_argument("config", metavar="CONFIG", help="experiment TOML file")
     p.add_argument(
         "--tasks",
         action="store_true",
-        help="verify each task's check fails before and passes after its solution",
+        help="verify each task's check fails before and passes after its solution, "
+        "and fails with each of its wrong solutions",
     )
     p.add_argument(
         "--jobs",
@@ -527,6 +528,7 @@ class _TaskVerdict:
     task: str
     before: str = "-"
     after: str = "-"
+    wrong: str = "-"
     problems: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -540,9 +542,18 @@ def _tail(path: Path, lines: int = 2) -> str:
 
 
 def _check_phase(
-    exp: Experiment, task: Task, logs: Path, *, with_solution: bool, cancel: threading.Event
+    exp: Experiment,
+    task: Task,
+    logs: Path,
+    *,
+    with_solution: bool,
+    cancel: threading.Event,
+    wrong: Path | None = None,
 ) -> tuple[str, str | None]:
-    """Run setup (+ solution) + checks in a fresh workspace. Returns (outcome, problem)."""
+    """Run setup (+ solution, or the ``wrong`` overlay) + checks in a fresh workspace.
+
+    Returns (outcome, problem). The untouched repo and a wrong solution must fail; the solution
+    must pass."""
     from agent_ab.workspace import (
         apply_solution,
         create_workspace,
@@ -555,7 +566,7 @@ def _check_phase(
     # A bare arm: tasks are validated on their own files, never with an arm's overlay.
     bare = Arm(name="validate", agent=AgentSpec(adapter="mock"))
     label = f"validate-{task.id}"
-    phase = "after" if with_solution else "before"
+    phase = f"wrong-{wrong.name}" if wrong is not None else "after" if with_solution else "before"
     logs.mkdir(parents=True, exist_ok=True)
     ws = create_workspace(task, bare, root=exp.workspace_root, label=label)
     try:
@@ -573,7 +584,9 @@ def _check_phase(
                 why = r.start_error or ("timed out" if r.timed_out else f"exit {r.exit_code}")
                 detail = _tail(logs / f"{phase}-setup.stderr")
                 return "error", f"setup failed ({why})" + (f": {detail}" if detail else "")
-        if with_solution:
+        if wrong is not None:
+            apply_solution(ws, task, wrong)
+        elif with_solution:
             apply_solution(ws, task)
         install_checks(ws, task)
         timeout = task.check_timeout_s if task.check_timeout_s is not None else exp.check_timeout_s
@@ -590,6 +603,12 @@ def _check_phase(
         if r.exit_code is None:
             return "cancelled", "cancelled"
         outcome = "pass" if checked.passed else "fail"
+        if wrong is not None:
+            if outcome == "pass":
+                return outcome, (
+                    f"check passes with wrong/{wrong.name} applied (the check misses that mistake)"
+                )
+            return outcome, None
         if with_solution and outcome == "fail":
             detail = _tail(err) or _tail(out)
             return outcome, "check fails with the solution applied" + (
@@ -616,6 +635,16 @@ def _validate_task(
             v.after, problem = _check_phase(exp, task, logs, with_solution=True, cancel=cancel)
             if problem:
                 v.problems.append(problem)
+        caught = 0
+        for wrong in task.wrong:
+            outcome, problem = _check_phase(
+                exp, task, logs, with_solution=False, cancel=cancel, wrong=wrong
+            )
+            caught += outcome == "fail"
+            if problem:
+                v.problems.append(problem)
+        if task.wrong:
+            v.wrong = f"{caught}/{len(task.wrong)} fail"
     except AgentABError as e:
         v.problems.append(str(e))
     except Exception as e:  # one broken task must not hide the results of the others
@@ -668,10 +697,17 @@ def cmd_validate(args: argparse.Namespace) -> int:
                 return _validate_task(exp, task, Path(tmp) / task.id, cancel)
 
             verdicts: list[_TaskVerdict] = _run_parallel(check, list(exp.tasks), jobs, cancel)
+        headers = ["task", "before (must fail)", "after (must pass)"]
+        with_wrong = any(t.wrong for t in exp.tasks)
+        if with_wrong:
+            headers.append("wrong (must fail)")
         rows = [
-            [v.task, v.before, v.after, "ok" if not v.problems else "PROBLEM"] for v in verdicts
+            [v.task, v.before, v.after]
+            + ([v.wrong] if with_wrong else [])
+            + ["ok" if not v.problems else "PROBLEM"]
+            for v in verdicts
         ]
-        _out(_table(["task", "before (must fail)", "after (must pass)", "result"], rows))
+        _out(_table([*headers, "result"], rows))
         bad = [v for v in verdicts if v.problems]
         no_solution = [v.task for v in verdicts if v.after == "no solution"]
         if bad:

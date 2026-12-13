@@ -1,0 +1,43 @@
+prompt = """
+Our Swiss-system chess tournament package `swiss` has several bugs that arbiters reported.
+Please find and fix the causes. README.md is the specification of the intended behaviour; keep
+all other existing behaviour unchanged.
+
+1. Players get a second bye. Five players p1..p5 rated 2000, 1950, 1900, 1850, 1800. Round 1:
+   p5 has the bye, p1 beats p2, p3 beats p4. Round 2: p4 has the bye, p1 beats p3, p2 beats
+   p5. Round 3 then gives p5 a second bye; it should go to p3 (the last player in pairing
+   order who has not had a bye), with boards `(("p5", "p1"), ("p4", "p2"))`.
+   `t.entrant("p5").byes` is 0 after round 2 but should be 1: it must count byes from all
+   earlier rounds. In a three-player event, round 3 even raises `PairingError` instead of
+   pairing the two players who have not met.
+
+2. Buchholz Cut-1 removes too much. Four players, every game drawn for two rounds: p1's two
+   opponents both have 1 point, so p1's Buchholz is 2.0 and its Cut-1 should be 1.0 (exactly
+   one lowest score is removed), but `t.tiebreaks("p1")["buchholz_cut1"]` is 0.0. The
+   `buchholz_cut1` field and the order of `t.standings()` are affected too.
+
+3. Forfeit wins count towards Sonneborn-Berger. Players a, b, c, d rated 1000, 900, 800, 700.
+   Round 1: a wins against b by forfeit (`"+/-"`), c beats d. Round 2: a draws with c, b beats
+   d. `t.tiebreaks("a")["sonneborn_berger"]` is 1.75 but should be 0.75: only games played
+   over the board count, so only the draw with c (1.5 / 2) does. The `sonneborn_berger`
+   field of `t.standings()` and its order are affected too.
+
+4. Colour allocation looks at the wrong game. `last_colour(Entrant("x", colours="WB"))`
+   returns "W" but should return "B", the most recent colour. As a result
+   `allocate_colours(Entrant("hi", colours="WB"), Entrant("lo", colours="BW"), 3)` gives
+   white to lo instead of hi (whose last colour was black), and `pair` / `pair_next_round`
+   give wrong colours from round 3 on.
+
+5. Ties are broken by pid in the wrong direction. Four unrated players added as d, c, b, a
+   are paired `(("d", "c"), ("b", "a"))` in round 1 instead of `(("a", "b"), ("c", "d"))`.
+   `pairing_order` lists equal entrants by pid descending instead of ascending, so with
+   three equally rated players a, b, c the bye goes to a instead of c, and `t.standings()`
+   lists players who are equal on everything in reverse pid order.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned,
+and a broad regression suite of the current documented behaviour. Run the visible tests with
+`python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

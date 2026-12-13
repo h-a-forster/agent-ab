@@ -38,3 +38,17 @@ section of [CHANGELOG.md](../CHANGELOG.md).
 - Docs: the route by which the re-run loaded the user-level `CLAUDE.md` is confirmed, the limits
   of the leak check and managed settings are stated, and the plugins and skills in the init
   event are no longer attributed to the cloud environment.
+
+## Python API
+
+`agent_ab.claude.run` runs one isolated `claude -p` trial outside an experiment,
+`agent_ab.testing.FakeClaude` (and the `fake_claude` pytest fixture) is a fake `claude` CLI for
+offline tests, and `agent_ab.stats` offers paired task-level statistics. These names are public
+from 0.2.0 and follow semver: see [api.md](api.md).
+
+## Wrong solutions and the headroom suite
+
+Tasks may carry wrong-but-plausible solutions under `wrong/<name>/`, and `validate --tasks`
+requires the check to fail with each ([tasks.md](tasks.md#wrong-solutions-and-blind-references)).
+`examples/headroom/` adds 54 harder tasks with such overlays. They have no reference solutions
+yet and are not calibrated, so no pass rate on them has been measured.

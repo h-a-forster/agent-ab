@@ -1,0 +1,38 @@
+prompt = """
+Our in-memory full-text search library `minisearch` has several bugs that users reported.
+Please find and fix the causes. README.md documents the intended behaviour (tokenizing and
+positions, the index and its statistics, query syntax, BM25 scoring and result ordering); keep
+all other existing behaviour unchanged.
+
+1. Phrase queries ignore the gaps left by stop words. With `d1 = "The Tower of London"` and
+   `d3 = "Tower London Hotel"`, `search('"tower london"')` returns both d1 and d3, but only d3
+   has the two words next to each other. Likewise `tokenize("The Tower of London")` returns
+   `[("tower", 0), ("london", 1)]` instead of `[("tower", 1), ("london", 3)]`, and
+   `positions("london", "d1")` returns `[1]` instead of `[3]`. Phrase exclusions
+   (`-"..."`) and `count` are affected the same way.
+
+2. Prefix lookups miss words added after the first prefix query. After `add("p1", "apple
+   pie")` and `search("app*")`, adding `p2 = "application form"` and searching `app*` again
+   still returns only p1. `terms_with_prefix` and `suggest` also keep showing the old
+   vocabulary, and the same happens after `update`.
+
+3. Scores are wrong after documents are removed. After `remove("d2")`, `avg_doc_length` is not
+   the mean length of the remaining documents, so BM25 scores (and possibly the ranking)
+   differ from a fresh index built with just the remaining documents. `update` has the same
+   problem.
+
+4. Equal scores are not ordered by document id. Adding `"b"`, `"a"`, `"c"` with identical
+   text, `search_ids("fox")` returns `["b", "a", "c"]` instead of `["a", "b", "c"]`, and
+   `search(..., limit=1)` returns `"b"`.
+
+5. Prefix queries are not normalized like document text. With a document `"Café society"`,
+   `search("Café*")` finds nothing (`search("Cafe*")` works), and `Straß*` does not find
+   `"Straße"`. `terms_with_prefix("Café")` and `suggest("CAFÉ")` return nothing either.
+
+Hidden checks cover each symptom above, close variants through the sibling APIs mentioned and
+the rules in README.md, and a broad regression suite of the current documented behaviour. Run
+the visible tests with `python -m unittest discover -s tests -t .`.
+"""
+check = ["{python}", "-m", "unittest", "discover", "-s", "checks", "-t", "."]
+check_timeout_s = 120
+tags = ["bughunt", "headroom"]

@@ -682,10 +682,12 @@ def install_checks(ws: Workspace, task: Task) -> None:
     _copy_into(checks, ws.path, "checks")
 
 
-def apply_solution(ws: Workspace, task: Task) -> None:
-    """Copy the task's reference ``solution/`` over the workspace (used by validate and mocks)."""
-    if task.solution is not None:
-        _copy_into(Path(task.solution), ws.path, "solution")
+def apply_solution(ws: Workspace, task: Task, overlay: Path | None = None) -> None:
+    """Copy the task's reference ``solution/`` (or ``overlay``, e.g. one of its ``wrong/``
+    solutions) over the workspace (used by validate and mocks)."""
+    source = overlay if overlay is not None else task.solution
+    if source is not None:
+        _copy_into(Path(source), ws.path, "solution")
 
 
 def destroy_workspace(ws: Workspace) -> bool:

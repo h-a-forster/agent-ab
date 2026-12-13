@@ -59,6 +59,19 @@ For each task this runs the check twice, with the checks overlay applied:
 It exits with code 1 if any task fails either step. Run it after every task change and on
 every platform you use. Write a `solution/` for every task.
 
+### Wrong solutions and blind references
+
+A check that passes the reference can still be too lenient. Add wrong-but-plausible solutions
+as overlays under `wrong/<name>/` (same layout as `solution/`): each one fixes most of the task
+but misses or breaks one thing the prompt asks for. `validate --tasks` also runs the check on
+`repo/` plus each of them, and the check must fail every time.
+
+The reverse risk is a check stricter than its prompt. When one person writes the prompt, the
+check and the reference, a check that demands something the prompt never says still passes
+validation. Have the `solution/` written blind, by someone (or an agent) given only the prompt
+and `repo/`, and treat a blind solution that fails the check as a defect in the prompt or the
+check until shown otherwise.
+
 ## Hidden checks
 
 - Put grading tests in `checks/`, not `repo/`. The agent can read and edit anything in

@@ -186,6 +186,24 @@ def test_validate_tasks_flags_broken_tasks(demo, capsys):
     assert "2 of 4 tasks ok, 2 with problems" in out
 
 
+def test_validate_tasks_requires_wrong_solutions_to_fail(demo, capsys):
+    task = demo / "tasks" / "fix-slugify"
+    # A wrong solution the check catches (the untouched file) and one it misses (the fix).
+    shutil.copytree(task / "repo", task / "wrong" / "caught")
+    shutil.copytree(task / "solution", task / "wrong" / "missed")
+    code, out, _ = run_cli(
+        capsys, "validate", demo / "experiment.toml", "--tasks", "--only", "fix-slugify"
+    )
+    assert code == 1
+    assert "1/2 fail" in out
+    assert "check passes with wrong/missed applied" in out and "wrong/caught" not in out
+    shutil.rmtree(task / "wrong" / "missed")
+    code, out, _ = run_cli(
+        capsys, "validate", demo / "experiment.toml", "--tasks", "--only", "fix-slugify"
+    )
+    assert code == 0 and "1/1 fail" in out
+
+
 # --------------------------------------------------------------------------- run
 
 

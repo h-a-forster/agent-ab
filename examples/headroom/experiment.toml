@@ -1,0 +1,32 @@
+# Calibration of the headroom suite: one arm, Claude Haiku 5.5, pinned by model ID. It measures
+# the base pass rate of every task (target 60-80%), so that an A/B experiment on this suite has
+# room to show an effect in either direction. Real agents, full permissions, paid usage: read
+# docs/safety.md first.
+
+name = "headroom-haiku-5-5"
+description = "Base pass rate of the headroom suite on Claude Haiku 5.5 (one arm, calibration)."
+
+tasks = ["tasks/*"]
+repeats = 2
+jobs = 4
+seed = 0
+budget_usd = 40.0
+timeout_s = 1800
+check_timeout_s = 300
+max_retries = 2
+baseline = "haiku"
+
+[agent]
+adapter = "claude-code"
+model = "claude-haiku-5-5"
+
+[agent.options]
+permission_mode = "bypassPermissions"
+setting_sources = "project"
+max_budget_usd = 1.0
+max_turns = 100
+# isolation, capture_init and strict_mcp_config are on by default.
+
+[[arms]]
+name = "haiku"
+description = "Task prompt only."
