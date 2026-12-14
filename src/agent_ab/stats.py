@@ -69,6 +69,21 @@ def _finite(values: Iterable[float | int], what: str = "values") -> list[float]:
     return out
 
 
+def _check_alpha(alpha: float) -> float:
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)):
+        raise ValueError(f"alpha must be a number between 0 and 1, got {alpha!r}")
+    a = float(alpha)
+    if not math.isfinite(a) or not 0 < a < 1:
+        raise ValueError(f"alpha must be between 0 and 1, got {alpha!r}")
+    return a
+
+
+def _check_positive_int(value: int, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{what} must be a positive integer, got {value!r}")
+    return value
+
+
 def _rng(rng: RngLike) -> random.Random:
     if isinstance(rng, random.Random):
         return rng
@@ -145,6 +160,8 @@ def wilson_interval(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
     """
     if n < 0 or k < 0 or k > n:
         raise ValueError(f"invalid binomial counts k={k}, n={n}")
+    if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z) or z < 0:
+        raise ValueError(f"z must be a finite non-negative number, got {z!r}")
     if n == 0:
         return (0.0, 1.0)
     p = k / n
@@ -170,6 +187,8 @@ def bootstrap_mean_ci(
     Empty input gives an all-None interval; a single value gives the estimate with None bounds.
     """
     vals = _finite(values)
+    alpha = _check_alpha(alpha)
+    n_boot = _check_positive_int(n_boot, "n_boot")
     n = len(vals)
     if n == 0:
         return Interval(None, None, None)
@@ -228,6 +247,8 @@ def _paired_ratio_counted(
         raise ValueError("paired samples must have equal length")
     xa = _finite(a)
     xb = _finite(b)
+    alpha = _check_alpha(alpha)
+    n_boot = _check_positive_int(n_boot, "n_boot")
     n = len(xa)
     if n == 0:
         return Interval(None, None, None), 0.0
@@ -259,6 +280,7 @@ def sign_flip_test(
     (which keeps the test valid). All-zero input gives 1.0; empty input gives NaN.
     """
     vals = _finite(diffs, "diffs")
+    n_perm = _check_positive_int(n_perm, "n_perm")
     n = len(vals)
     if n == 0:
         return math.nan
@@ -290,7 +312,18 @@ def holm(pvalues: Sequence[float | None]) -> list[float | None]:
     None (or NaN) entries are passed through as None and do not count toward the family size.
     Adjusted values are made monotone in the sorted order and capped at 1.
     """
-    present = [(p, i) for i, p in enumerate(pvalues) if p is not None and not math.isnan(p)]
+    present: list[tuple[float, int]] = []
+    for i, p in enumerate(pvalues):
+        if p is None or (isinstance(p, float) and math.isnan(p)):
+            continue
+        if isinstance(p, bool) or not isinstance(p, (int, float)):
+            raise ValueError(f"p-value must be a number in [0, 1], got {p!r}")
+        fp = float(p)
+        if math.isnan(fp):
+            continue
+        if not math.isfinite(fp) or not 0.0 <= fp <= 1.0:
+            raise ValueError(f"p-value must be finite and in [0, 1], got {p!r}")
+        present.append((fp, i))
     out: list[float | None] = [None] * len(pvalues)
     m = len(present)
     running = 0.0
@@ -323,6 +356,9 @@ def paired_swap_test(
     xa, xb = _finite(a, "a"), _finite(b, "b")
     if len(xa) != len(xb):
         raise ValueError("paired samples must have equal length")
+    if isinstance(null, bool) or not isinstance(null, (int, float)) or not math.isfinite(null):
+        raise ValueError(f"null must be a finite number, got {null!r}")
+    n_perm = _check_positive_int(n_perm, "n_perm")
     if not xa:
         return math.nan
     if statistic is None:
@@ -412,7 +448,10 @@ def paired_summary(
     xa, xb = _finite(a, "a"), _finite(b, "b")
     if len(xa) != len(xb):
         raise ValueError("paired samples must have equal length")
-    base = _rng(rng).random() if isinstance(rng, random.Random) else rng
+    alpha = _check_alpha(alpha)
+    n_boot = _check_positive_int(n_boot, "n_boot")
+    n_perm = _check_positive_int(n_perm, "n_perm")
+    base = _rng(rng).random() if isinstance(rng, random.Random) else (0 if rng is None else rng)
     diffs = [y - x for x, y in zip(xa, xb, strict=True)]
     return PairedSummary(
         n=len(xa),
@@ -675,7 +714,7 @@ def _planned_only(exp_meta: dict, records: list[TrialRecord]) -> tuple[list[Tria
         for r in records
         if r.task in task_ids
         and r.arm in arm_names
-        and (not isinstance(repeats, int) or 0 <= r.repeat < repeats)
+        and (not isinstance(repeats, int) or isinstance(repeats, bool) or 0 <= r.repeat < repeats)
     ]
     return kept, len(records) - len(kept)
 
@@ -744,6 +783,8 @@ def analyze(
     infrastructure error are excluded from rates and costs but counted in ``errors``.
     Deterministic for a given ``seed``.
     """
+    alpha = _check_alpha(alpha)
+    n_boot = _check_positive_int(n_boot, "n_boot")
     records = list(records)
     all_records, foreign = _planned_only(exp_meta, records)
     foreign_cost = math.fsum(map(_cost, records)) - math.fsum(map(_cost, all_records))

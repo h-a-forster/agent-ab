@@ -102,3 +102,27 @@ def test_pair_by_task_and_summary():
 def test_stats_reject_non_finite_input(call):
     with pytest.raises(ValueError, match="finite"):
         call()
+
+
+def test_empty_env_credential_override_is_rejected(fake_claude):
+    fake = fake_claude()
+    base = {"PATH": os.environ.get("PATH", ""), "ANTHROPIC_API_KEY": "real-token"}
+    with pytest.raises(claude.SetupError, match="credential"):
+        claude.run(
+            "p",
+            executable=fake.argv,
+            base_env=base,
+            env={"ANTHROPIC_API_KEY": ""},
+        )
+    assert fake.calls() == []
+
+
+def test_fake_claude_validates_sequence_entries(tmp_path):
+    with pytest.raises(TypeError, match=r"sequence\[0\]"):
+        FakeClaude(tmp_path / "a", sequence=[{"cost": 0.5}])
+    with pytest.raises(TypeError, match=r"sequence\[0\]"):
+        FakeClaude(tmp_path / "b", sequence=[{"sequence": []}])
+    with pytest.raises(TypeError, match="list of scenario dicts"):
+        FakeClaude(tmp_path / "c", sequence="bad")
+    with pytest.raises(TypeError, match=r"sequence\[0\]"):
+        FakeClaude(tmp_path / "d", sequence=["not-a-dict"])

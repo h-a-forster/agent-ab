@@ -60,7 +60,7 @@ Defaults for every arm.
 
 ## `[[arms]]`
 
-`run` needs at least two arms; `validate` accepts one. Names must be unique.
+At least one arm is required (one arm runs a baseline-difficulty pilot; two or more compare arms). Names must be unique.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

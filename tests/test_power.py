@@ -279,3 +279,47 @@ def test_degenerate_false_positive_design_is_flagged():
 def test_default_task_grid_is_fine_enough_to_find_25_tasks():
     tasks = power.parse_options().tasks
     assert 25 in tasks and 15 in tasks and tasks[0] == 10 and tasks[-1] == 200
+
+
+def test_sign_flip_p_counts_handles_over_1024_nonzero_diffs():
+    import math
+
+    # 1100 non-zero diffs of +-1 previously crashed with OverflowError in math.comb(c, j) * 2**-c.
+    c = 1100
+    diffs = [1] * 580 + [-1] * 520  # sum = 60, z = 60 / sqrt(1100) ~= 1.8091
+    p = power.sign_flip_p_counts(diffs, 1)
+    normal_approx = math.erfc(60 / math.sqrt(2 * c))
+    assert p == pytest.approx(normal_approx, abs=0.005)
+    assert 0.0 < p < 1.0
+
+
+def test_sign_flip_p_counts_validates_inputs():
+    with pytest.raises(ValueError, match="repeats"):
+        power.sign_flip_p_counts([1, -1], 0)
+    with pytest.raises(ValueError, match="exceeds repeats"):
+        power.sign_flip_p_counts([2, -1], 1)
+
+
+def test_no_headroom_suppresses_recommendation_in_plan_and_json():
+    # Baseline ~94%: +10 pts exceeds headroom in every sim, yet 200 tasks x 3 repeats can reach
+    # >= 80% power on the capped +6 pts realised effect. JSON and recommendation() must still say
+    # no recommendation (matching text/markdown).
+    model = power.DifficultyModel("beta", "high baseline", lambda r: 0.94)
+    plan = power.run_plan(
+        model, small_options(effect="10", tasks="100,200", repeats="3", sims="40")
+    )
+    assert plan.no_headroom(10.0)
+    assert plan.recommendation(10.0) is None
+    data = json.loads(power.render_json(plan))
+    assert data["recommendations"] == [{"effect_pts": 10.0, "no_headroom": True, "design": None}]
+    assert "largest design simulated" in data["false_positive_basis"]
+
+
+def test_pilot_model_ignores_repeats_outside_plan(tmp_path, capsys):
+    store = _pilot_run(tmp_path, {"fix-slugify": "ppp", "roman-numerals": "fff"})
+    capsys.readouterr()
+    # Restrict config.repeats to 1 and add an extra out-of-plan repeat=5 record.
+    store.meta["config"]["repeats"] = 1
+    model = power.pilot_model(store.meta, store.records())
+    assert model.pilot_tasks == 2
+    assert model.pilot_mean == pytest.approx(0.5)

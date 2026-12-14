@@ -40,6 +40,23 @@ _PROGRAM = Path(__file__).with_name("_fake_claude.py")
 SCENARIO_KEYS: Mapping[str, Any] = MappingProxyType(dict(_DEFAULTS))
 
 
+def _validate_scenario(scenario: Mapping[str, Any]) -> None:
+    unknown = sorted(set(scenario) - set(SCENARIO_KEYS))
+    if unknown:
+        raise TypeError(f"unknown scenario keys: {', '.join(unknown)}")
+    if "sequence" in scenario and scenario["sequence"] is not None:
+        seq = scenario["sequence"]
+        if isinstance(seq, (str, bytes)) or not isinstance(seq, list):
+            raise TypeError("scenario 'sequence' must be a list of scenario dicts")
+        allowed = set(SCENARIO_KEYS) - {"sequence"}
+        for i, item in enumerate(seq):
+            if not isinstance(item, Mapping):
+                raise TypeError(f"scenario sequence[{i}] must be a mapping")
+            bad = sorted(set(item) - allowed)
+            if bad:
+                raise TypeError(f"unknown scenario keys in sequence[{i}]: {', '.join(bad)}")
+
+
 class FakeClaude:
     """A fake ``claude`` executable in ``directory`` (created if missing).
 
@@ -50,9 +67,7 @@ class FakeClaude:
     """
 
     def __init__(self, directory: str | os.PathLike[str], **scenario: Any) -> None:
-        unknown = sorted(set(scenario) - set(SCENARIO_KEYS))
-        if unknown:
-            raise TypeError(f"unknown scenario keys: {', '.join(unknown)}")
+        _validate_scenario(scenario)
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.scenario_path = self.directory / "scenario.json"
@@ -63,9 +78,7 @@ class FakeClaude:
 
     def configure(self, **scenario: Any) -> None:
         """Replace the scenario for later calls (the call log is kept)."""
-        unknown = sorted(set(scenario) - set(SCENARIO_KEYS))
-        if unknown:
-            raise TypeError(f"unknown scenario keys: {', '.join(unknown)}")
+        _validate_scenario(scenario)
         self.scenario_path.write_text(json.dumps(scenario, indent=2), encoding="utf-8")
 
     def calls(self) -> list[dict[str, Any]]:

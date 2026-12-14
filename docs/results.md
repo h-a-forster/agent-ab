@@ -8,6 +8,8 @@ a [powered experiment](#powered-experiment-no-tests-on-claude-haiku-55) with a
 [model comparison](#model-as-the-arm-haiku-55-vs-sonnet-55). These results show what agent-ab
 reports for real agents. They are not a benchmark.
 
+![Task-paired effects across the published Claude Code experiments](figures/experiments_summary.png)
+
 ## Pilot: Claude Code with and without tests
 
 ### Question

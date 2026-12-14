@@ -272,8 +272,8 @@ def run(
 def _auth_problem(
     spec: AgentSpec, base_env: Mapping[str, str], pass_env: Sequence[str]
 ) -> str | None:
-    env = {k.upper(): v for k, v in isolated_env(base_env, pass_env).items() if v}
-    env.update({k.upper(): v for k, v in spec.env.items() if v})
+    env = {k.upper(): v for k, v in isolated_env(base_env, pass_env).items()}
+    env.update({k.upper(): v for k, v in spec.env.items()})
     if any(env.get(n) for n in _usable_auth(spec)):
         return None
     return (
@@ -306,12 +306,12 @@ def _run(
         inv = _ADAPTER.build(ctx)
     except (AgentABError, OSError) as e:  # an unsafe argv, a leftover config directory
         raise SetupError(str(e)) from e
-    if base_env is not None and spec.options.get("isolation", True):
-        inv.base_env = isolated_env(base_env, spec.options.get("pass_env", ()))
-    elif base_env is not None:
-        inv.base_env = dict(base_env)
-    argv = inv.argv if prefix is None else [*prefix, *inv.argv[1:]]
     try:
+        if base_env is not None and spec.options.get("isolation", True):
+            inv.base_env = isolated_env(base_env, spec.options.get("pass_env", ()))
+        elif base_env is not None:
+            inv.base_env = dict(base_env)
+        argv = inv.argv if prefix is None else [*prefix, *inv.argv[1:]]
         proc = run_process(
             argv,
             cwd=inv.cwd or ws,

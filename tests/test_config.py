@@ -239,10 +239,18 @@ HEADROOM = Path(__file__).resolve().parents[1] / "examples" / "headroom" / "task
 
 def test_headroom_suite_is_complete():
     """Structural guard for the headroom suite (no check runs): every task loads with a prompt,
-    a repo, hidden checks and at least three wrong-but-plausible overlays, none of them empty."""
+    a repo, hidden checks and at least three distinct, non-noop wrong-but-plausible overlays."""
+    from agent_ab.workspace import uses_verifying_runner
 
     def nonempty(d: Path | None) -> bool:
         return d is not None and any(p.is_file() for p in d.rglob("*"))
+
+    def file_bytes(d: Path) -> dict[str, bytes]:
+        return {
+            p.relative_to(d).as_posix(): p.read_bytes()
+            for p in sorted(d.rglob("*"))
+            if p.is_file() and "__pycache__" not in p.parts and ".git" not in p.parts
+        }
 
     tasks = [load_task(p.parent) for p in sorted(HEADROOM.glob("*/task.toml"))]
     assert len(tasks) >= 54
@@ -250,9 +258,20 @@ def test_headroom_suite_is_complete():
         assert task.prompt.strip(), task.id
         assert nonempty(task.repo), task.id
         assert nonempty(task.checks), task.id
+        assert uses_verifying_runner(task.check), task.id
         assert len(task.wrong) >= 3, task.id
         assert all(nonempty(w) for w in task.wrong), task.id
         assert task.solution is None or nonempty(task.solution), task.id
+        repo_files = file_bytes(task.repo)
+        seen: dict[tuple[tuple[str, bytes], ...], str] = {}
+        for wrong in task.wrong:
+            wf = file_bytes(wrong)
+            assert any(repo_files.get(k) != v for k, v in wf.items()), (
+                f"{task.id}/wrong/{wrong.name} is identical to repo/"
+            )
+            sig = tuple(sorted(wf.items()))
+            assert sig not in seen, f"{task.id}/wrong/{wrong.name} duplicates wrong/{seen[sig]}"
+            seen[sig] = wrong.name
 
 
 def test_tasks_sorted_and_glob_semantics(tmp_path: Path):
