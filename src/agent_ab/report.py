@@ -761,7 +761,7 @@ def _verdict_class(verdict: str) -> str:
 
 def _forest_svg(a: Analysis) -> str:
     comps = a.comparisons
-    width, left, right_pad, row_h, top = 600, 150, 150, 32, 12
+    width, left, right_pad, row_h, top = 640, 150, 175, 32, 12
     x0, x1 = left, width - right_pad
     vals = [0.0]
     for c in comps:
@@ -835,8 +835,8 @@ def _forest_svg(a: Analysis) -> str:
 
 
 def _scatter_svg(a: Analysis, arms: list[ArmSummary]) -> str:
-    width, height = 600, 380
-    ml, mr, mt, mb = 64, 130, 16, 50
+    width, height = 600, 390
+    ml, mr, mt, mb = 64, 130, 26, 50
     x0, x1, y0, y1 = ml, width - mr, mt, height - mb
     xs = [0.0]
     for s in arms:
@@ -919,10 +919,10 @@ def _scatter_svg(a: Analysis, arms: list[ArmSummary]) -> str:
     placed: list[float] = []
     for s, cost, rate in sorted(pts, key=lambda p: -p[2]):
         cx, cy = sx(cost), sy(rate)
-        ly = cy - 8
+        ly = max(14.0, min(y1 - 4.0, cy - 8))
         for py in sorted(placed):
             if abs(ly - py) < 14:
-                ly = py + 14
+                ly = min(y1 - 4.0, py + 14)
         placed.append(ly)
         base = s.arm == a.baseline
         shape = (

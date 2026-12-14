@@ -204,6 +204,8 @@ def pilot_model(meta: dict, records: Iterable[TrialRecord]) -> DifficultyModel:
     baseline = meta.get("baseline")
     config = meta.get("config") or {}
     planned = {t.get("id") for t in config.get("tasks") or [] if isinstance(t, dict)}
+    repeats = config.get("repeats")
+    has_repeats = isinstance(repeats, int) and not isinstance(repeats, bool)
     final: dict[str, TrialRecord] = {}
     for rec in records:
         prev = final.get(rec.trial_id)
@@ -211,7 +213,12 @@ def pilot_model(meta: dict, records: Iterable[TrialRecord]) -> DifficultyModel:
             final[rec.trial_id] = rec
     counts: dict[str, list[int]] = {}
     for rec in final.values():
-        if rec.arm != baseline or rec.status == "error" or (planned and rec.task not in planned):
+        if (
+            rec.arm != baseline
+            or rec.status == "error"
+            or (planned and rec.task not in planned)
+            or (has_repeats and not 0 <= rec.repeat < repeats)
+        ):
             continue
         cell = counts.setdefault(rec.task, [0, 0])
         cell[0] += rec.status == "pass"
@@ -302,14 +309,28 @@ def solve_shift(probs: Sequence[float], effect: float) -> tuple[float, bool]:
 _TailCache = dict[tuple[int, ...], dict[int, float]]
 
 
+def _binom_steps(k: int, c: int) -> list[tuple[int, float]]:
+    """Distribution of ``k * (2*J - c)`` for ``J ~ Binomial(c, 1/2)``, safe for large ``c``."""
+    if c <= 1000:
+        scale = 2.0**-c
+        return [(k * (2 * j - c), math.comb(c, j) * scale) for j in range(c + 1)]
+    # Above ~1024, math.comb(c, c // 2) overflows float64 and 2.0**-c underflows to 0.
+    base = math.lgamma(c + 1) - c * math.log(2.0)
+    steps: list[tuple[int, float]] = []
+    for j in range(c + 1):
+        lp = base - math.lgamma(j + 1) - math.lgamma(c - j + 1)
+        if lp > -745.0:  # below this exp(lp) underflows to 0.0 in IEEE 754 float64
+            steps.append((k * (2 * j - c), math.exp(lp)))
+    return steps
+
+
 def _tail_table(counts: tuple[int, ...]) -> dict[int, float]:
     """P(|S| >= s) for S = sum of k * (random sign) over ``counts[k-1]`` differences of size k."""
     dist = {0: 1.0}
     for k, c in enumerate(counts, start=1):
         if not c:
             continue
-        scale = 2.0**-c
-        step = [(k * (2 * j - c), math.comb(c, j) * scale) for j in range(c + 1)]
+        step = _binom_steps(k, c)
         new: dict[int, float] = {}
         for s, ps in dist.items():
             for v, pv in step:
@@ -333,9 +354,13 @@ def sign_flip_p_counts(
 
     Same statistic and null as ``stats.sign_flip_test`` on ``diffs / repeats``.
     """
+    if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
+        raise ValueError(f"repeats must be a positive integer, got {repeats!r}")
     counts = [0] * repeats
     for d in diffs:
         if d:
+            if abs(d) > repeats:
+                raise ValueError(f"difference {d} exceeds repeats={repeats}")
             counts[abs(d) - 1] += 1
     key = tuple(counts)
     if cache is None:
@@ -343,7 +368,7 @@ def sign_flip_p_counts(
     tail = cache.get(key)
     if tail is None:
         tail = cache[key] = _tail_table(key)
-    return tail[abs(sum(diffs))]
+    return tail.get(abs(sum(diffs)), 0.0)
 
 
 # --------------------------------------------------------------------------- simulation
@@ -458,7 +483,13 @@ class PowerPlan:
         return bool(rows) and all(d.capped >= _NO_HEADROOM_SHARE for d in rows)
 
     def recommendation(self, effect: float) -> DesignResult | None:
-        """Fewest total trials reaching the target power (ties: higher power)."""
+        """Fewest total trials reaching the target power (ties: higher power).
+
+        Returns None when the effect cannot be realised (no headroom), so JSON, text and
+        false-positive basis all agree that no design is recommended.
+        """
+        if self.no_headroom(effect):
+            return None
         ok = [d for d in self.rows if d.effect == effect and d.power >= TARGET_POWER]
         return min(ok, key=lambda d: (d.trials, -d.power, d.repeats), default=None)
 
@@ -669,6 +700,7 @@ def render_json(plan: PowerPlan) -> str:
         "recommendations": [
             {
                 "effect_pts": e,
+                "no_headroom": plan.no_headroom(e),
                 "design": (lambda b: b.to_dict() if b else None)(plan.recommendation(e)),
             }
             for e in o.effects

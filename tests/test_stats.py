@@ -616,3 +616,95 @@ def test_report_counts_trials_still_open_as_unfinished():
 def test_report_counts_exhausted_errors_as_finished():
     meta, recs = _with_errors(attempt=2)
     assert not any("of 6" in n for n in analyze(meta, recs, n_boot=10).notes)
+
+
+# --------------------------------------------------------------------------- calibration
+
+
+def test_paired_summary_none_rng_matches_seed_zero():
+    from agent_ab.stats import paired_summary
+
+    a = [0.2, 0.5, 0.8, 0.1, 0.9, 0.4, 0.6, 0.3]
+    b = [0.4, 0.5, 1.0, 0.2, 0.7, 0.6, 0.8, 0.5]
+    assert paired_summary(a, b, n_boot=300, rng=None) == paired_summary(a, b, n_boot=300, rng=0)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: bootstrap_mean_ci([1.0, 2.0], alpha=0.0),
+        lambda: bootstrap_mean_ci([1.0, 2.0], alpha=1.0),
+        lambda: bootstrap_mean_ci([1.0, 2.0], alpha=-0.05),
+        lambda: bootstrap_mean_ci([1.0, 2.0], alpha=math.nan),
+        lambda: bootstrap_mean_ci([1.0, 2.0], alpha=True),
+        lambda: bootstrap_mean_ci([1.0, 2.0], n_boot=0),
+        lambda: bootstrap_mean_ci([1.0, 2.0], n_boot=-10),
+        lambda: bootstrap_mean_ci([1.0, 2.0], n_boot=True),
+        lambda: paired_ratio_ci([1.0, 2.0], [2.0, 3.0], alpha=1.5),
+        lambda: paired_ratio_ci([1.0, 2.0], [2.0, 3.0], n_boot=0),
+        lambda: sign_flip_test([1.0, 2.0], n_perm=0),
+        lambda: sign_flip_test([1.0, 2.0], n_perm=-1),
+        lambda: wilson_interval(5, 10, z=-1.96),
+        lambda: wilson_interval(5, 10, z=math.nan),
+        lambda: wilson_interval(5, 10, z=math.inf),
+        lambda: holm([-0.01, 0.5]),
+        lambda: holm([1.01, 0.5]),
+        lambda: holm([math.inf]),
+    ],
+)
+def test_stats_reject_invalid_parameters(call):
+    with pytest.raises(ValueError):
+        call()
+
+
+def test_paired_swap_test_rejects_bad_null_and_n_perm():
+    from agent_ab.stats import paired_swap_test
+
+    with pytest.raises(ValueError):
+        paired_swap_test([1.0, 2.0], [2.0, 3.0], null=math.nan)
+    with pytest.raises(ValueError):
+        paired_swap_test([1.0, 2.0], [2.0, 3.0], null=math.inf)
+    with pytest.raises(ValueError):
+        paired_swap_test([1.0, 2.0], [2.0, 3.0], n_perm=0)
+
+
+def test_null_type_i_error_calibration_and_holm_fwer():
+    """Offline Monte Carlo check: under the null, sign-flip + Holm keeps FWER <= alpha."""
+    gen = random.Random(2026)
+    alpha = 0.05
+    n_sims = 250
+    n_tasks = 25
+    repeats = 3
+    single_rejections = 0
+    fwer_rejections = 0
+    for _ in range(n_sims):
+        # Heterogeneous task difficulties drawn from Beta(0.7, 0.7).
+        probs = [gen.betavariate(0.7, 0.7) for _ in range(n_tasks)]
+        base = [sum(gen.random() < p for _ in range(repeats)) / repeats for p in probs]
+        arm_pvals = []
+        for _arm in range(4):
+            treat = [sum(gen.random() < p for _ in range(repeats)) / repeats for p in probs]
+            diffs = [y - x for x, y in zip(base, treat, strict=True)]
+            arm_pvals.append(sign_flip_test(diffs, n_perm=1000, rng=gen))
+        if arm_pvals[0] < alpha:
+            single_rejections += 1
+        adj = holm(arm_pvals)
+        if any(p is not None and p < alpha for p in adj):
+            fwer_rejections += 1
+    assert single_rejections / n_sims <= 0.09
+    assert fwer_rejections / n_sims <= 0.09
+
+
+def test_paired_ratio_ci_coverage_sanity():
+    """Offline calibration: paired ratio CI covers the true multiplicative cost factor."""
+    gen = random.Random(42)
+    true_ratio = 0.6
+    hits = 0
+    n_sims = 250
+    for s in range(n_sims):
+        base = [0.02 + gen.expovariate(20.0) for _ in range(35)]
+        arm = [c * true_ratio * (0.8 + 0.4 * gen.random()) for c in base]
+        ci = paired_ratio_ci(base, arm, n_boot=300, alpha=0.05, rng=s)
+        assert ci.low is not None and ci.high is not None
+        hits += ci.low <= true_ratio <= ci.high
+    assert 0.87 <= hits / n_sims <= 0.99

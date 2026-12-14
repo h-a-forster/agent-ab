@@ -570,3 +570,23 @@ def test_environment_without_init_omits_startup_columns():
     a.environment[0].mcp_servers = []
     md = render_markdown(a)
     assert "MCP servers" in md and "| - | - | - | - |" in md
+
+
+def test_svg_charts_avoid_label_clipping_at_extremes():
+    # Extreme forest values (-100.0 [-100.0, +100.0]) and 100%-pass-rate scatter labels must stay
+    # inside the SVG viewBox bounds.
+    a = analysis_typical()
+    a.arms = [arm("control", 1.0, cost=0.143), arm("no-tests", 1.0, cost=0.113)]
+    a.comparisons = [
+        comp("no-tests", "control", -1.0, -1.0, 1.0, 1.0, 1.0, "no detectable difference")
+    ]
+    out = render_html(a)
+    check_html(out)
+    svgs = re.findall(r"<svg[^>]*>.*?</svg>", out, flags=re.S)
+    assert len(svgs) == 2
+    forest, scatter = svgs
+    m = re.search(r'viewBox="0 0 (\d+) (\d+)"', forest)
+    assert m and int(m.group(1)) >= 640
+    # Every text label in scatter has y >= 14 so 12px glyphs do not clip above y=0.
+    ys = [float(y) for y in re.findall(r'<text[^>]*\by="([0-9.]+)"', scatter)]
+    assert ys and min(ys) >= 14.0

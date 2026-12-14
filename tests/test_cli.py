@@ -741,3 +741,26 @@ def test_power_bad_values_exit_2_with_one_line(capsys, flag, value):
 def test_power_missing_run_dir_exits_2(tmp_path, capsys):
     code, _, err = run_cli(capsys, "power", tmp_path / "nope", "--sims", "5")
     assert code == 2 and "run directory not found" in err
+
+
+def test_validate_tasks_warns_when_wrong_overlay_matches_repo(demo, capsys):
+    task = demo / "tasks" / "fix-slugify"
+    shutil.copytree(task / "repo", task / "wrong" / "noop")
+    code, out, err = run_cli(
+        capsys, "validate", demo / "experiment.toml", "--tasks", "--only", "fix-slugify"
+    )
+    assert code == 0 and "1/1 fail" in out
+    assert "wrong/noop makes no changes to repo/" in err
+
+
+def test_power_progress_formats_negative_effect_without_plus_minus(monkeypatch, capsys):
+    from agent_ab import cli as cli_mod
+
+    times = iter([0.0, 5.0, 6.0, 7.0])
+    monkeypatch.setattr(cli_mod.time, "monotonic", lambda: next(times, 10.0))
+    code, _, err = run_cli(
+        capsys, "power", "--effect=-10", "--tasks", "10,20", "--repeats", "1", "--sims", "5"
+    )
+    assert code == 0
+    assert "effect -10 pts" in err
+    assert "+-10" not in err

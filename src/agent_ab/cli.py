@@ -530,6 +530,30 @@ class _TaskVerdict:
     after: str = "-"
     wrong: str = "-"
     problems: list[str] = dataclasses.field(default_factory=list)
+    warnings: list[str] = dataclasses.field(default_factory=list)
+
+
+def _wrong_matches_repo(task: Task, wrong: Path) -> bool:
+    """True if every file in ``wrong`` already exists in ``task.repo`` with identical bytes."""
+    files = [
+        p
+        for p in wrong.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts and ".git" not in p.parts
+    ]
+    if not files:
+        return True
+    if task.repo is None:
+        return False
+    for path in files:
+        orig = task.repo / path.relative_to(wrong)
+        if not orig.is_file():
+            return False
+        try:
+            if orig.read_bytes() != path.read_bytes():
+                return False
+        except OSError:
+            return False
+    return True
 
 
 def _tail(path: Path, lines: int = 2) -> str:
@@ -629,6 +653,8 @@ def _validate_task(
         v.before, problem = _check_phase(exp, task, logs, with_solution=False, cancel=cancel)
         if problem:
             v.problems.append(problem)
+        if cancel.is_set():
+            return v
         if task.solution is None:
             v.after = "no solution"
         else:
@@ -637,6 +663,13 @@ def _validate_task(
                 v.problems.append(problem)
         caught = 0
         for wrong in task.wrong:
+            if cancel.is_set():
+                return v
+            if _wrong_matches_repo(task, wrong):
+                v.warnings.append(
+                    f"{task.id}: wrong/{wrong.name} makes no changes to repo/ "
+                    "(it only re-runs the untouched repo)"
+                )
             outcome, problem = _check_phase(
                 exp, task, logs, with_solution=False, cancel=cancel, wrong=wrong
             )
@@ -684,7 +717,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
         if msg is not None:
             _warn(f"arm {arm_name!r} cannot run on this machine: {msg}")
     if len(exp.arms) < 2:
-        _warn("only one arm: 'run' needs at least two to compare")
+        _warn("only one arm: a one-arm run measures baseline difficulty, it does not compare")
 
     if args.tasks:
         jobs = args.jobs or exp.jobs
@@ -716,10 +749,15 @@ def cmd_validate(args: argparse.Namespace) -> int:
             for v in bad:
                 for p in v.problems:
                     _out(f"  {v.task}: {_short(p, 300)}")
+        for v in verdicts:
+            for w in v.warnings:
+                _warn(w)
         if no_solution:
+            shown = ", ".join(no_solution[:10])
+            more = f" and {len(no_solution) - 10} more" if len(no_solution) > 10 else ""
             _warn(
                 f"{len(no_solution)} task(s) have no solution/, so only the 'must fail' half "
-                f"was checked: {', '.join(no_solution[:10])}"
+                f"was checked: {shown}{more}"
             )
         problems += len(bad)
         _out("")
@@ -1268,7 +1306,7 @@ def cmd_power(args: argparse.Namespace) -> int:
     def progress(done: int, total: int, row: power.DesignResult) -> None:
         if time.monotonic() - started > 2 and done < total:
             _err(
-                f"[{done}/{total}] effect +{row.effect:g} pts, tasks {row.tasks}, "
+                f"[{done}/{total}] effect {row.effect:+g} pts, tasks {row.tasks}, "
                 f"repeats {row.repeats}"
             )
 

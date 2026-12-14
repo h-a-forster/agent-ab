@@ -539,8 +539,8 @@ class ClaudeCodeAdapter(Adapter):
 
     @staticmethod
     def _auth_problem(spec: AgentSpec) -> str | None:
-        env = {k.upper(): v for k, v in isolated_env(os.environ).items() if v}
-        env.update({k.upper(): v for k, v in spec.env.items() if v})
+        env = {k.upper(): v for k, v in isolated_env(os.environ).items()}
+        env.update({k.upper(): v for k, v in spec.env.items()})
         usable = [n for n in _AUTH_ENV if not (spec.options.get("bare") and n in _BARE_UNREAD)]
         if any(env.get(n) for n in usable):
             return None
