@@ -258,7 +258,16 @@ def test_total_cost_ignores_absurd_logged_costs(tmp_path):
     store = RunStore.create(tmp_path / "run", make_exp(tmp_path), planned_trials=3)
     store.append(rec("t1__a__r0", cost=0.5))
     with open(_log(tmp_path), "a", encoding="utf-8", newline="\n") as f:
-        for bad in ("1" + "0" * 400, "1e308", "1e308", "-5", "true"):
+        for bad in (
+            "1" + "0" * 400,
+            "1e308",
+            "1e308",
+            "Infinity",
+            "-Infinity",
+            "NaN",
+            "-5",
+            "true",
+        ):
             f.write(
                 json.dumps(rec("t1__b__r0").to_dict()).replace(
                     '"cost_usd": 0.5', f'"cost_usd": {bad}'
@@ -266,6 +275,31 @@ def test_total_cost_ignores_absurd_logged_costs(tmp_path):
                 + "\n"
             )
     assert store.total_cost() == 0.5
+
+
+def test_sane_cost_bounds():
+    import math
+
+    from agent_ab.store import MAX_COST_USD, sane_cost
+
+    assert (
+        sane_cost(0) == 0.0 and sane_cost(-0.0) == 0.0 and not math.copysign(1, sane_cost(-0.0)) < 0
+    )
+    assert sane_cost(MAX_COST_USD) == MAX_COST_USD
+    for bad in (
+        None,
+        True,
+        False,
+        "1.0",
+        -0.01,
+        MAX_COST_USD + 1,
+        1e308,
+        10**400,
+        math.inf,
+        -math.inf,
+        math.nan,
+    ):
+        assert sane_cost(bad) is None, bad
 
 
 def test_run_json_reaches_the_disk_before_it_replaces_the_old_one(tmp_path, monkeypatch):

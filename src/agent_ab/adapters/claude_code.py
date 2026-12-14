@@ -6,6 +6,9 @@ import contextlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -20,6 +23,7 @@ from agent_ab.adapters.base import (
 )
 from agent_ab.adapters.command import _check_bool, _is_number, _resolve
 from agent_ab.model import AgentInvocation, AgentSpec, AgentUsage, ProcResult, TrialContext
+from agent_ab.proc import build_env
 
 EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
 PERMISSION_MODES: frozenset[str] = frozenset(
@@ -239,6 +243,62 @@ def instruction_files_above(root: Path) -> list[Path]:
     parents."""
     root = Path(root).resolve()
     return [d / rel for d in (root, *root.parents) for rel in _ANCESTOR_FILES if (d / rel).exists()]
+
+
+_PYTHON_VERSION_RE = re.compile(r"Python\s+(\d+)(?:\.(\d+))?")
+_PYTHON_PROBE_TIMEOUT_S = 5.0
+
+
+def _isolated_python_warning(path_val: str | None, env: Mapping[str, str]) -> str | None:
+    """Warn if ``python`` on an isolated agent PATH is missing, broken, or a different major
+    version from the check interpreter (``sys.executable``)."""
+    cur_major, cur_minor = sys.version_info.major, sys.version_info.minor
+    cur_ver = f"{cur_major}.{cur_minor}"
+    search_path = path_val or ""
+    exe = shutil.which("python", path=search_path)
+    if exe is None:
+        py3 = shutil.which("python3", path=search_path)
+        extra = f" (found python3 at {py3})" if py3 else ""
+        return (
+            f"isolated agent PATH has no 'python' executable{extra}; checks run with "
+            f"Python {cur_ver}. Tasks that invoke 'python' may fail; ensure 'python' is on "
+            "system PATH, set [agent.env].PATH, or pass VIRTUAL_ENV via pass_env"
+        )
+    try:
+        proc = subprocess.run(
+            [exe, "--version"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=dict(env),
+            timeout=_PYTHON_PROBE_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return (
+            f"isolated agent PATH resolves 'python' to {exe}, which could not run ({e}); "
+            f"checks run with Python {cur_ver}"
+        )
+    out = (
+        proc.stdout.decode("utf-8", errors="replace")
+        + "\n"
+        + proc.stderr.decode("utf-8", errors="replace")
+    )
+    match = _PYTHON_VERSION_RE.search(out)
+    if proc.returncode != 0 or match is None:
+        return (
+            f"isolated agent PATH resolves 'python' to {exe}, which is not a working Python "
+            f"interpreter (exit {proc.returncode}); checks run with Python {cur_ver}. "
+            "Tasks that invoke 'python' may fail"
+        )
+    major = int(match.group(1))
+    found_ver = f"{major}.{match.group(2)}" if match.group(2) is not None else str(major)
+    if major != cur_major:
+        return (
+            f"isolated agent PATH resolves 'python' to Python {found_ver} ({exe}), a different "
+            f"major version from the check interpreter (Python {cur_ver}); tasks that invoke "
+            "'python' may behave differently from checks"
+        )
+    return None
 
 
 def _looks_like_infra(text: str) -> bool:
@@ -562,6 +622,15 @@ class ClaudeCodeAdapter(Adapter):
             f"under {root}: {', '.join(str(f) for f in found)}. Move them, set "
             "workspace_root elsewhere, or set isolation = false"
         )
+
+    def check_warnings(self, spec: AgentSpec) -> list[str]:
+        if not spec.options.get("isolation", True):
+            return []
+        base = isolated_env(os.environ, spec.options.get("pass_env", ()))
+        env = build_env(spec.env, base=base)
+        path_val = next((v for k, v in env.items() if k.upper() == "PATH"), None)
+        warning = _isolated_python_warning(path_val, env)
+        return [warning] if warning else []
 
     def version(self, spec: AgentSpec) -> str | None:
         return probe_version(spec, "claude")  # prints e.g. "2.1.296 (Claude Code)"

@@ -31,7 +31,7 @@ from .model import (
     TaskCell,
     TrialRecord,
 )
-from .store import _cost, breach_counts, is_done, stored_max_retries
+from .store import _cost, breach_counts, is_done, sane_cost, stored_max_retries
 
 __all__ = [
     "Interval",
@@ -152,23 +152,53 @@ def _bootstrap(
 # --------------------------------------------------------------------------- public helpers
 
 
-def wilson_interval(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
+# Standard normal 97.5% quantile to full IEEE-754 float64 precision (scipy.stats.norm.ppf(0.975)).
+_Z_95 = 1.959963984540054
+
+
+def _z_for_alpha(alpha: float) -> float:
+    """Two-sided standard normal quantile ``z_{1 - alpha/2}`` to float64 precision."""
+    if alpha == 0.05:
+        return _Z_95
+    x = NormalDist().inv_cdf(1.0 - alpha / 2.0)
+    # One Newton step on erfc(x / sqrt(2)) - alpha = 0 trims AS241 rational approximation noise.
+    denom = math.sqrt(2.0 / math.pi) * math.exp(-0.5 * x * x)
+    if denom > 0.0:
+        step = (math.erfc(x / math.sqrt(2.0)) - alpha) / denom
+        if math.isfinite(step):
+            x += step
+    return x
+
+
+def wilson_interval(
+    k: int, n: int, z: float | None = None, *, alpha: float | None = None
+) -> tuple[float, float]:
     """Wilson score interval for a binomial proportion ``k / n``.
 
     Preferred over the normal (Wald) interval because it stays inside [0, 1] and behaves well
     at 0 and n successes. With ``n == 0`` nothing is known, so the full range (0, 1) is returned.
+    Pass either ``z`` (default: 95% two-sided quantile ``1.959963984540054``) or ``alpha``
+    (e.g. ``alpha=0.01`` for a 99% interval), not both.
     """
     if n < 0 or k < 0 or k > n:
         raise ValueError(f"invalid binomial counts k={k}, n={n}")
-    if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z) or z < 0:
-        raise ValueError(f"z must be a finite non-negative number, got {z!r}")
+    if z is not None and alpha is not None:
+        raise ValueError("pass either z or alpha, not both")
+    if alpha is not None:
+        z_val = _z_for_alpha(_check_alpha(alpha))
+    elif z is None:
+        z_val = _Z_95
+    else:
+        if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z) or z < 0:
+            raise ValueError(f"z must be a finite non-negative number, got {z!r}")
+        z_val = float(z)
     if n == 0:
         return (0.0, 1.0)
     p = k / n
-    z2 = z * z
+    z2 = z_val * z_val
     denom = 1 + z2 / n
     center = (p + z2 / (2 * n)) / denom
-    half = z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / denom
+    half = z_val * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / denom
     # Clamp float noise at the boundaries (k == 0 or k == n give exactly 0 or 1 in theory).
     low = 0.0 if k == 0 else max(0.0, center - half)
     high = 1.0 if k == n else min(1.0, center + half)
@@ -468,8 +498,18 @@ def paired_summary(
 # --------------------------------------------------------------------------- analysis
 
 
-def _mean_or_none(values: Iterable[float | int | None]) -> float | None:
-    vals = [float(v) for v in values if v is not None]
+def _finite_num(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        v = float(value)
+    except OverflowError:
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _mean_or_none(values: Iterable[object]) -> float | None:
+    vals = [v for raw in values if (v := _finite_num(raw)) is not None]
     return fmean(vals) if vals else None
 
 
@@ -503,14 +543,18 @@ def _final_attempts(records: Iterable[TrialRecord]) -> dict[str, TrialRecord]:
 
 
 def _trial_groups(
-    by_cell: dict[tuple[str, str], list[TrialRecord]], task_ids: list[str], arm: str, attr: str
+    by_cell: dict[tuple[str, str], list[TrialRecord]],
+    task_ids: list[str],
+    arm: str,
+    attr: str,
+    sanitize: Callable[[object], float | None] = _finite_num,
 ) -> list[list[float]]:
     """Per task, the reported values of ``attr`` over the arm's completed trials."""
     return [
         [
-            float(getattr(r, attr))
+            val
             for r in by_cell[(t, arm)]
-            if r.status != "error" and getattr(r, attr) is not None
+            if r.status != "error" and (val := sanitize(getattr(r, attr))) is not None
         ]
         for t in task_ids
     ]
@@ -787,7 +831,8 @@ def analyze(
     n_boot = _check_positive_int(n_boot, "n_boot")
     records = list(records)
     all_records, foreign = _planned_only(exp_meta, records)
-    foreign_cost = math.fsum(map(_cost, records)) - math.fsum(map(_cost, all_records))
+    kept_ids = {id(r) for r in all_records}
+    foreign_cost = math.fsum(_cost(r) for r in records if id(r) not in kept_ids)
     finals = sorted(_final_attempts(all_records).values(), key=lambda r: r.trial_id)
     arms = _arm_order(exp_meta, finals)
     base = (
@@ -819,7 +864,7 @@ def analyze(
                 continue
             done = [r for r in recs if r.status != "error"]
             passes = sum(1 for r in done if r.status == "pass")
-            cost = _mean_or_none(r.cost_usd for r in done)
+            cost = _mean_or_none(sane_cost(r.cost_usd) for r in done)
             dur = _mean_or_none(r.duration_s for r in done)
             cells.append(TaskCell(task, arm, len(done), passes, len(recs) - len(done), cost, dur))
             if done:
@@ -837,7 +882,7 @@ def analyze(
             + (f" Their spend of ${foreign_cost:.2f} is not in the totals." if foreign_cost else "")
         )
     summaries: list[ArmSummary] = []
-    z_wilson = NormalDist().inv_cdf(1 - alpha / 2)
+    z_wilson = _z_for_alpha(alpha)
     for arm in arms:
         recs = [r for r in finals if r.arm == arm]
         done = [r for r in recs if r.status != "error"]
@@ -856,7 +901,7 @@ def analyze(
         else:
             wilson = Interval(None, None, None)
 
-        costs = [r.cost_usd for r in done if r.cost_usd is not None]
+        costs = [c for r in done if (c := sane_cost(r.cost_usd)) is not None]
         total_cost = math.fsum(costs) if costs else None
         summaries.append(
             ArmSummary(
@@ -868,7 +913,7 @@ def analyze(
                 pass_rate=pass_rate,
                 pass_rate_wilson=wilson,
                 mean_cost_usd=_cluster_mean_ci(
-                    _trial_groups(by_cell, task_ids, arm, "cost_usd"),
+                    _trial_groups(by_cell, task_ids, arm, "cost_usd", sane_cost),
                     n_boot=n_boot,
                     alpha=alpha,
                     rng=rng_for(f"cost:{arm}"),
@@ -972,7 +1017,15 @@ def analyze(
     completed = sum(1 for r in finals if r.status != "error")
     errors = len(finals) - completed
     planned = int(exp_meta.get("planned_trials") or 0)
-    spent = [r.cost_usd for r in all_records if r.cost_usd is not None]
+    spent = [c for r in all_records if (c := sane_cost(r.cost_usd)) is not None]
+    bad_costs = sum(
+        1 for r in all_records if r.cost_usd is not None and sane_cost(r.cost_usd) is None
+    )
+    if bad_costs:
+        notes.append(
+            f"{_plural(bad_costs, 'recorded attempt')} had invalid or out-of-range cost values "
+            "and were treated as unknown."
+        )
 
     max_retries = stored_max_retries(exp_meta)
     breaches = breach_counts(all_records)

@@ -91,6 +91,36 @@ def test_wilson_edge_cases():
     assert wilson_interval(0, 0) == (0.0, 1.0)
     with pytest.raises(ValueError):
         wilson_interval(3, 2)
+    with pytest.raises(ValueError):
+        wilson_interval(5, 10, z=1.96, alpha=0.05)
+    with pytest.raises(ValueError):
+        wilson_interval(5, 10, alpha=0.0)
+
+
+def test_wilson_float64_z_precision():
+    # Exact scipy.stats.norm.ppf(1 - alpha / 2) float64 reference values.
+    z95 = 1.959963984540054
+    lo, hi = wilson_interval(5, 10)
+    ref_lo, ref_hi = wilson_interval(5, 10, z=z95)
+    assert lo == ref_lo and hi == ref_hi
+    assert wilson_interval(5, 10, alpha=0.05) == (lo, hi)
+    # Regression guard against the old rounded 1.959964 constant (~1.5e-9 at 5/10, ~2.6e-9 at 0/10).
+    old_lo, _ = wilson_interval(5, 10, z=1.959964)
+    assert abs(lo - old_lo) > 1e-9
+    _, hi0 = wilson_interval(0, 10)
+    _, old_hi0 = wilson_interval(0, 10, z=1.959964)
+    assert abs(hi0 - old_hi0) > 2e-9
+    assert abs(lo - ref_lo) < 1e-15
+
+    for alpha, z_ref in (
+        (0.01, 2.5758293035489004),
+        (0.10, 1.6448536269514722),
+        (0.20, 1.2815515655446004),
+        (0.001, 3.2905267314919255),
+    ):
+        assert wilson_interval(81, 263, alpha=alpha) == pytest.approx(
+            wilson_interval(81, 263, z=z_ref), rel=0, abs=1e-14
+        )
 
 
 # --------------------------------------------------------------------------- bootstrap
@@ -576,6 +606,45 @@ def test_absurd_costs_outside_the_plan_do_not_stop_the_report():
     planned = {"experiment": "x", "baseline": "a", "planned_trials": 1, "config": config}
     recs = [trial("a", 1.0), trial("z", 1e308), trial("y", 1e308)]
     assert analyze(planned, recs, n_boot=10).total_cost_usd == 1.0
+
+
+def test_planned_absurd_and_nonfinite_costs_survive_totals_and_bootstrap():
+    bad_values = [1e308, 1e308, 10**400, math.inf, -math.inf, math.nan, -5.0, True, "bad"]
+    records: list[TrialRecord] = []
+    for i in range(6):
+        records.append(rec(f"t{i:02d}", "control", 0, "pass", cost=1.0))
+        records.append(rec(f"t{i:02d}", "treat", 0, "pass", cost=2.0))
+    for i, bad in enumerate(bad_values):
+        arm = "control" if i % 2 == 0 else "treat"
+        records.append(rec(f"t{i % 6:02d}", arm, 1, "pass", cost=bad))
+
+    a = analyze(meta(), records, n_boot=200)
+    control, treat = a.arms
+    assert a.total_cost_usd == pytest.approx(6 * 1.0 + 6 * 2.0)
+    assert control.total_cost_usd == pytest.approx(6.0)
+    assert treat.total_cost_usd == pytest.approx(12.0)
+    assert control.mean_cost_usd.estimate == pytest.approx(1.0)
+    assert math.isfinite(control.mean_cost_usd.low) and math.isfinite(control.mean_cost_usd.high)
+    assert treat.mean_cost_usd.estimate == pytest.approx(2.0)
+    assert math.isfinite(treat.mean_cost_usd.low) and math.isfinite(treat.mean_cost_usd.high)
+    (comp,) = a.comparisons
+    assert comp.cost_ratio.estimate == pytest.approx(2.0)
+    assert comp.cost_ratio.low == pytest.approx(2.0) and comp.cost_ratio.high == pytest.approx(2.0)
+    assert any("invalid or out-of-range cost" in n for n in a.notes)
+
+    all_bad = [
+        rec("t00", "control", 0, "pass", cost=1e308),
+        rec("t01", "control", 0, "pass", cost=math.inf),
+        rec("t00", "treat", 0, "pass", cost=math.nan),
+        rec("t01", "treat", 0, "pass", cost=-1.0),
+    ]
+    a_bad = analyze(meta(), all_bad, n_boot=50)
+    assert a_bad.total_cost_usd is None
+    assert all(
+        s.total_cost_usd is None and s.mean_cost_usd == Interval(None, None, None)
+        for s in a_bad.arms
+    )
+    assert a_bad.comparisons[0].cost_ratio == Interval(None, None, None)
 
 
 def test_report_warns_when_arms_lose_different_shares_to_exclusion():

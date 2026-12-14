@@ -48,6 +48,10 @@ class Adapter(ABC):
         not see (e.g. instruction files in parent directories), else None. No side effects."""
         return None
 
+    def check_warnings(self, spec: AgentSpec) -> list[str]:
+        """Return non-fatal environment warnings for ``spec`` (shown by ``validate``)."""
+        return []
+
     def version(self, spec: AgentSpec) -> str | None:
         """The agent CLI's version, or None when unknown. Must never raise; called once per arm."""
         return None
