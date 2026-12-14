@@ -395,13 +395,27 @@ def _fsync_dir(path: Path) -> None:
             os.close(fd)
 
 
+def sane_cost(value: object) -> float | None:
+    """Return ``value`` as a finite float in ``[0, MAX_COST_USD]``, or None.
+
+    Logs written by older versions (or untrusted agent output) may hold huge ints, 1e308,
+    infinity, NaN, negative numbers or non-numbers that would overflow totals or poison
+    bootstrap statistics; such values count as unknown.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    # Compare before converting: float() of a huge int raises, and NaN fails every comparison.
+    if not 0 <= value <= MAX_COST_USD:
+        return None
+    cost = float(value)
+    if not math.isfinite(cost):
+        return None
+    return 0.0 if cost == 0 else cost
+
+
 def _cost(record: TrialRecord) -> float:
-    # Logs written by older versions may hold absurd agent-reported costs (huge ints, 1e308)
-    # that would overflow the sum and wedge the budget forever; such values count as unknown.
-    c = record.cost_usd
-    if isinstance(c, bool) or not isinstance(c, (int, float)) or not 0 <= c <= MAX_COST_USD:
-        return 0.0
-    return float(c)
+    cost = sane_cost(record.cost_usd)
+    return 0.0 if cost is None else cost
 
 
 def _parses(line: bytes) -> bool:

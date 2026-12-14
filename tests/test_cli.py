@@ -156,6 +156,38 @@ def test_validate_unavailable_adapter_is_a_warning(demo, capsys):
     assert "warning" in err
 
 
+def test_validate_warns_on_isolated_python_path_issues(demo, tmp_path, capsys, monkeypatch):
+    cfg = demo / "experiment.claude-code.toml"
+    text = cfg.read_text(encoding="utf-8").replace(
+        "max_turns = 30", f'max_turns = 30\nexecutable = "{Path(sys.executable).as_posix()}"'
+    )
+    cfg.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setenv("PATH", str(empty))
+    code, _, err = run_cli(capsys, "validate", cfg)
+    assert code == 0
+    assert "warning:" in err and "no 'python'" in err
+
+    py2_dir = tmp_path / "py2"
+    py2_dir.mkdir()
+    if sys.platform == "win32":
+        (py2_dir / "python.cmd").write_text(
+            "@echo off\r\necho Python 2.7.18 1>&2\r\n", encoding="utf-8"
+        )
+    else:
+        shim = py2_dir / "python"
+        shim.write_text("#!/bin/sh\necho 'Python 2.7.18' >&2\n", encoding="utf-8")
+        shim.chmod(0o755)
+    monkeypatch.setenv("PATH", str(py2_dir))
+    code, _, err = run_cli(capsys, "validate", cfg)
+    assert code == 0
+    assert "warning:" in err and "Python 2.7" in err and "different major version" in err
+
+
 def test_validate_tasks_on_scaffold(demo, capsys):
     code, out, _ = run_cli(capsys, "validate", demo / "experiment.toml", "--tasks")
     assert code == 0, out
@@ -659,6 +691,57 @@ def test_status_survives_hostile_records(demo, capsys):
     assert "\x1b" not in out and "\x07" not in out and "\x9b" not in out and "\x00" not in out
     assert "spend: >$1e6" in out
     assert "boom" in out and "hidden" in out
+
+
+def test_report_survives_absurd_and_nonfinite_logged_costs(demo, capsys):
+    exp = load_experiment(demo / "experiment.toml")
+    run_dir = demo / "bad-costs"
+    RunStore.create(run_dir, exp, planned_trials=16)
+    tasks = [t.id for t in exp.tasks]
+    raw_lines = [
+        # Valid costs on repeat 0 across tasks and arms
+        *[
+            json.dumps(
+                {
+                    "trial_id": f"{t}__{arm}__r0",
+                    "task": t,
+                    "arm": arm,
+                    "repeat": 0,
+                    "attempt": 0,
+                    "status": "pass",
+                    "passed": True,
+                    "cost_usd": 0.25 if arm == "control" else 0.50,
+                    "duration_s": 1.0,
+                }
+            )
+            for t in tasks
+            for arm in ("control", "with-guide")
+        ],
+    ]
+    # Extreme/non-finite/negative costs on repeat 1 (planned records)
+    bad_specs = [
+        (tasks[0], "control", "1e308"),
+        (tasks[1], "control", "Infinity"),
+        (tasks[2], "with-guide", "NaN"),
+        (tasks[3], "with-guide", "-5.0"),
+    ]
+    for t, arm, raw_cost in bad_specs:
+        raw_lines.append(
+            f'{{"trial_id": "{t}__{arm}__r1", "task": "{t}", "arm": "{arm}", '
+            f'"repeat": 1, "attempt": 0, "status": "pass", "passed": true, '
+            f'"cost_usd": {raw_cost}, "duration_s": 1.0}}'
+        )
+    (run_dir / "trials.jsonl").write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+
+    expected_total = len(tasks) * (0.25 + 0.50)
+    assert RunStore.open(run_dir).total_cost() == pytest.approx(expected_total)
+    for fmt in ("text", "md", "json", "html"):
+        code, out, err = run_cli(capsys, "report", run_dir, "--format", fmt)
+        assert code == 0, (fmt, err)
+        if fmt == "json":
+            doc = json.loads(out)
+            assert doc["analysis"]["total_cost_usd"] == pytest.approx(expected_total)
+            assert doc["analysis"]["comparisons"][0]["cost_ratio"]["estimate"] == pytest.approx(2.0)
 
 
 def test_show_refuses_artifacts_outside_run_dir(demo, capsys):

@@ -124,7 +124,7 @@ an int or str seed, or `None` (seed 0), so results are reproducible.
 | `sign_flip_test(diffs, *, n_perm=20000, rng=None) -> float` | Two-sided paired permutation p-value for `mean(diffs) == 0`. |
 | `paired_swap_test(a, b, statistic=None, *, null=0.0, n_perm=20000, rng=None) -> float` | Two-sided paired permutation p-value for any statistic of two paired samples. |
 | `bootstrap_mean_ci(values, ...) -> Interval` | Percentile bootstrap CI for a mean. |
-| `wilson_interval(k, n, z=1.959964) -> (low, high)` | Wilson score interval for `k / n`. |
+| `wilson_interval(k, n, z=None, *, alpha=None) -> (low, high)` | Wilson score interval for `k / n` (default: 95% CI, `z=1.959963984540054`; or pass `alpha`). |
 | `holm(pvalues) -> list` | Holm step-down adjustment; `None` entries pass through. |
 
 `Interval(estimate, low, high)` fields are `None` when undefined.

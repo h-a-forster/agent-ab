@@ -92,6 +92,17 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `bughunt-loyalty` so each isolates its named bug.
 - HTML report SVG charts widen forest-plot right padding and clamp top scatter labels so
   extreme intervals and 100%-pass-rate arms do not clip outside the `viewBox`.
+- `agent-ab report` and `agent_ab.stats.analyze` now sanitize `cost_usd` on planned and historical
+  records with the same finite `[0, MAX_COST_USD]` rule as `RunStore.total_cost`, so extreme,
+  negative or non-finite values (`1e308`, `inf`, `nan`, huge ints) are treated as unknown instead
+  of crashing totals or bootstrap intervals.
+- `agent-ab validate` warns when an isolated `claude-code` agent's `PATH` lacks a working `python`
+  executable or resolves to a different major version from the check interpreter.
+- `agent_ab.stats.wilson_interval` now uses full IEEE-754 float64 precision for its default 95%
+  quantile (`1.959963984540054`) and accepts an optional `alpha` parameter for general confidence
+  levels.
+- `agent_ab.proc.run_process` checks cancellation and deadlines before sleeping, polls every 50ms,
+  and avoids redundant `PATHEXT` scans on Windows when `shutil.which` already returned `None`.
 
 ## 0.1.1 - 2026-10-30
 

@@ -485,6 +485,21 @@ def _availability(exp: Experiment) -> list[tuple[str, str | None]]:
     return out
 
 
+def _adapter_warnings(exp: Experiment) -> list[tuple[list[str], str]]:
+    """Grouped non-fatal environment warnings from arm adapters: ``([arm_names], message)``."""
+    from agent_ab.adapters import get_adapter
+
+    grouped: dict[str, list[str]] = {}
+    for arm in exp.arms:
+        try:
+            warnings = get_adapter(arm.agent.adapter).check_warnings(arm.agent)
+        except Exception:  # advisory probes must never crash validate
+            continue
+        for msg in warnings:
+            grouped.setdefault(msg, []).append(arm.name)
+    return [(arms, msg) for msg, arms in grouped.items()]
+
+
 def _print_summary(exp: Experiment) -> None:
     _out(f"Experiment: {exp.name}")
     if exp.description:
@@ -716,6 +731,13 @@ def cmd_validate(args: argparse.Namespace) -> int:
         _out(f"  {arm_name}: " + ("available" if msg is None else f"NOT available: {msg}"))
         if msg is not None:
             _warn(f"arm {arm_name!r} cannot run on this machine: {msg}")
+    for arm_names, msg in _adapter_warnings(exp):
+        label = (
+            f"arm {arm_names[0]!r}"
+            if len(arm_names) == 1
+            else "arms " + ", ".join(repr(a) for a in arm_names)
+        )
+        _warn(f"{label}: {msg}")
     if len(exp.arms) < 2:
         _warn("only one arm: a one-arm run measures baseline difficulty, it does not compare")
 

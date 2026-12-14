@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import math
 import os
 import random
 import re
@@ -52,13 +51,13 @@ from agent_ab.model import (
 from agent_ab.proc import build_env, run_process
 from agent_ab.store import (
     IN_USE_DIR,
-    MAX_COST_USD,
     TRIALS_DIR,
     RunLock,
     RunStore,
     check_new_run_dir,
     is_done,
     retry_bases,
+    sane_cost,
     utc_now,
 )
 from agent_ab.workspace import (
@@ -347,16 +346,6 @@ def _sane_count(value: object) -> int | None:
     return None
 
 
-def _sane_cost(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    # Compare before converting: float() of a huge int raises, and NaN fails every comparison.
-    if not 0 <= value <= MAX_COST_USD:
-        return None
-    value = float(value)
-    return value if math.isfinite(value) else None
-
-
 def _short_repr(value: object) -> str:
     try:
         text = repr(value)
@@ -372,7 +361,7 @@ def _copy_usage(rec: TrialRecord, usage: AgentUsage) -> list[str]:
     budget and every statistic, while an unknown value merely leaves a gap.
     """
     dropped: list[str] = []
-    cost = _sane_cost(usage.cost_usd)
+    cost = sane_cost(usage.cost_usd)
     if cost is None and usage.cost_usd is not None:
         dropped.append(f"cost_usd: {_short_repr(usage.cost_usd)}")
     rec.cost_usd = cost
@@ -1099,7 +1088,7 @@ def _run_experiment(
             if cancel.is_set():
                 return  # shutting down: the other agents still have to be collected
             raise
-        spent += rec.cost_usd or 0.0
+        spent += sane_cost(rec.cost_usd) or 0.0
         arm = spec.arm.name
         if rec.isolation_breach:
             breaches[arm] = breaches.get(arm, 0) + 1

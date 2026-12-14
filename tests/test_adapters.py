@@ -601,6 +601,69 @@ def test_claude_isolation_off_inherits_environment(tmp_path):
     assert inv.base_env is None and inv.temp_dirs == [] and "CLAUDE_CONFIG_DIR" not in inv.env
 
 
+def _make_fake_python(bindir: Path, body_win: str, body_posix: str) -> None:
+    bindir.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        (bindir / "python.cmd").write_text(f"@echo off\r\n{body_win}\r\n", encoding="utf-8")
+    else:
+        shim = bindir / "python"
+        shim.write_text(f"#!/bin/sh\n{body_posix}\n", encoding="utf-8")
+        shim.chmod(0o755)
+
+
+def test_claude_isolated_python_warnings(tmp_path, monkeypatch):
+    adapter = ClaudeCodeAdapter()
+    venv = tmp_path / "venv"
+    venv_bin = venv / ("Scripts" if os.name == "nt" else "bin")
+    _make_fake_python(venv_bin, "echo Python 3.13.0", "echo 'Python 3.13.0'")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(venv_bin), str(empty)]))
+
+    # Stripping VIRTUAL_ENV leaves no python on the isolated PATH -> warn.
+    spec = AgentSpec(adapter="claude-code")
+    warns = adapter.check_warnings(spec)
+    assert len(warns) == 1 and "no 'python'" in warns[0]
+
+    # Passing VIRTUAL_ENV through keeps the venv python -> no warning.
+    assert (
+        adapter.check_warnings(
+            AgentSpec(adapter="claude-code", options={"pass_env": ["VIRTUAL_ENV"]})
+        )
+        == []
+    )
+
+    # isolation = false is not isolated -> no warning.
+    assert (
+        adapter.check_warnings(AgentSpec(adapter="claude-code", options={"isolation": False})) == []
+    )
+
+    # Different major version (e.g. Python 2.7 on stderr, as Python 2 prints) -> warn.
+    py2_dir = tmp_path / "py2"
+    _make_fake_python(py2_dir, "echo Python 2.7.18 1>&2", "echo 'Python 2.7.18' >&2")
+    monkeypatch.setenv("PATH", str(py2_dir))
+    warns = adapter.check_warnings(spec)
+    assert len(warns) == 1 and "Python 2.7" in warns[0] and "different major version" in warns[0]
+
+    # Broken / stub python (e.g. Windows Store stub exiting non-zero) -> warn.
+    stub_dir = tmp_path / "stub"
+    _make_fake_python(stub_dir, "exit /b 49", "exit 49")
+    monkeypatch.setenv("PATH", str(stub_dir))
+    warns = adapter.check_warnings(spec)
+    assert len(warns) == 1 and "not a working Python" in warns[0]
+
+    # Same major version (via PATH or [agent.env].PATH) -> no warning.
+    py3_dir = tmp_path / "py3"
+    cur_major = sys.version_info.major
+    _make_fake_python(py3_dir, f"echo Python {cur_major}.12.0", f"echo 'Python {cur_major}.12.0'")
+    assert (
+        adapter.check_warnings(AgentSpec(adapter="claude-code", env={"PATH": str(py3_dir)})) == []
+    )
+    monkeypatch.setenv("PATH", str(py3_dir))
+    assert adapter.check_warnings(spec) == []
+
+
 def test_claude_isolation_needs_a_credential(monkeypatch):
     for name in _AUTH_ENV:
         monkeypatch.delenv(name, raising=False)

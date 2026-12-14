@@ -31,9 +31,10 @@ from .model import ProcResult
 
 IS_WINDOWS = sys.platform == "win32"
 
-_POLL_S = 0.2  # how often the wait loop checks the deadline and the cancel event
+_POLL_S = 0.05  # how often the wait loop checks the deadline and the cancel event
 _KILL_GRACE_S = 5.0  # POSIX: time between SIGTERM and SIGKILL
 _STDIN_JOIN_S = 5.0  # a stuck stdin writer never blocks the caller longer than this
+_monotonic = time.monotonic
 
 
 class _Job:
@@ -205,8 +206,9 @@ def resolve_executable(name: str) -> str | None:
         return None
     found = shutil.which(name)
     # An extension-less hit (e.g. the POSIX shell script npm installs next to the .cmd)
-    # cannot be launched by CreateProcess; prefer a PATHEXT variant.
-    if IS_WINDOWS and (found is None or Path(found).suffix.lower() not in _pathext()):
+    # cannot be launched by CreateProcess; prefer a PATHEXT variant. If shutil.which returned
+    # None it already tried every PATHEXT extension, so no fallback scan is needed.
+    if IS_WINDOWS and found is not None and Path(found).suffix.lower() not in _pathext():
         for ext in _pathext():
             alt = shutil.which(name + ext)
             if alt:
@@ -297,7 +299,7 @@ def run_process(
     """
     stdout_path = Path(stdout_path)
     stderr_path = Path(stderr_path)
-    start = time.monotonic()
+    start = _monotonic()
 
     def failed(message: str, host: bool = False) -> ProcResult:
         # Leave the output files behind so callers can always open them.
@@ -309,7 +311,7 @@ def run_process(
         return ProcResult(
             exit_code=None,
             timed_out=False,
-            duration_s=time.monotonic() - start,
+            duration_s=_monotonic() - start,
             stdout_path=stdout_path,
             stderr_path=stderr_path,
             start_error=message,
@@ -389,14 +391,18 @@ def run_process(
         deadline = None if timeout_s is None else start + max(0.0, float(timeout_s))
         timed_out = cancelled = False
         while True:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=_POLL_S)
+            if proc.poll() is not None:
                 break
             if cancel is not None and cancel.is_set():
                 cancelled = True
                 break
-            if deadline is not None and time.monotonic() >= deadline:
+            now = _monotonic()
+            if deadline is not None and now >= deadline:
                 timed_out = True
+                break
+            wait_s = _POLL_S if deadline is None else min(_POLL_S, max(0.0, deadline - now))
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=wait_s)
                 break
 
         if timed_out or cancelled:
@@ -406,7 +412,7 @@ def run_process(
                 kill_tree(proc)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=10)
-        duration = time.monotonic() - start
+        duration = _monotonic() - start
         _reap_leftovers(proc, job)
         if writer is not None:
             writer.join(_STDIN_JOIN_S)

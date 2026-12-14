@@ -13,6 +13,8 @@ import pytest
 from agent_ab.proc import IS_WINDOWS, build_env, kill_tree, resolve_executable, run_process
 
 PY = sys.executable
+# Skip `site` initialization for stdlib-only child snippets to trim subprocess startup in CI.
+PY_FAST = [PY, "-S"]
 
 
 def _run(tmp_path: Path, argv, **kw):
@@ -58,13 +60,13 @@ def _wait_dead(pid: int, within_s: float) -> bool:
     while time.monotonic() < deadline:
         if not _alive(pid):
             return True
-        time.sleep(0.1)
+        time.sleep(0.02)
     return not _alive(pid)
 
 
 def test_success_captures_output_and_exit_code(tmp_path):
     code = "import sys; print('hello'); print('oops', file=sys.stderr); sys.exit(3)"
-    r = _run(tmp_path, [PY, "-c", code])
+    r = _run(tmp_path, [*PY_FAST, "-c", code])
     assert r.exit_code == 3
     assert not r.timed_out
     assert r.start_error is None
@@ -75,7 +77,7 @@ def test_success_captures_output_and_exit_code(tmp_path):
 
 def test_output_dirs_are_created(tmp_path):
     r = run_process(
-        [PY, "-c", "print(1)"],
+        [*PY_FAST, "-c", "print(1)"],
         cwd=tmp_path,
         env=None,
         timeout_s=30,
@@ -89,36 +91,44 @@ def test_output_dirs_are_created(tmp_path):
 def test_cwd_is_respected(tmp_path):
     sub = tmp_path / "sub"
     sub.mkdir()
-    r = _run(tmp_path, [PY, "-c", "import os; print(os.getcwd())"], cwd=sub)
+    r = _run(tmp_path, [*PY_FAST, "-c", "import os; print(os.getcwd())"], cwd=sub)
     assert r.exit_code == 0
     assert Path((tmp_path / "out.txt").read_text().strip()).resolve() == sub.resolve()
 
 
 def test_timeout_kills_and_reports(tmp_path):
     t0 = time.monotonic()
-    r = _run(tmp_path, [PY, "-c", "import time; time.sleep(60)"], timeout_s=0.5)
+    r = _run(tmp_path, [*PY_FAST, "-c", "import time; time.sleep(60)"], timeout_s=0.15)
     assert r.timed_out
     assert r.exit_code is None
     assert r.start_error is None
     assert time.monotonic() - t0 < 15
 
 
-def test_timeout_kills_whole_tree(tmp_path):
+def test_timeout_kills_whole_tree(tmp_path, monkeypatch):
+    from agent_ab import proc as procmod
+
     pidfile = tmp_path / "grandchild.pid"
-    child = textwrap.dedent(
-        f"""
-        import subprocess, sys, time
-        gc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        with open({str(pidfile)!r}, "w") as fh:
-            fh.write(str(gc.pid))
-        time.sleep(60)
-        """
-    )
-    t0 = time.monotonic()
-    # Generous timeout: interpreter start-up on a loaded CI runner can take seconds.
-    r = _run(tmp_path, [PY, "-c", child], timeout_s=5.0)
-    elapsed = time.monotonic() - t0
+    real_monotonic = time.monotonic
+    shift = [0.0]
+    monkeypatch.setattr(procmod, "_monotonic", lambda: real_monotonic() + shift[0])
+
+    # Advance run_process's timeout clock only once the grandchild has started and written its
+    # pidfile, avoiding both a multi-second fixed wait and startup races on loaded CI runners.
+    def expire_once_ready():
+        deadline = real_monotonic() + 15
+        while not pidfile.exists() and real_monotonic() < deadline:
+            time.sleep(0.02)
+        shift[0] = 25.0
+
+    watcher = threading.Thread(target=expire_once_ready, daemon=True)
+    watcher.start()
+    t0 = real_monotonic()
+    r = _run(tmp_path, [*PY_FAST, "-c", _spawner(pidfile, "time.sleep(60)")], timeout_s=20.0)
+    watcher.join(timeout=2)
+    elapsed = real_monotonic() - t0
     assert r.timed_out
+    assert r.exit_code is None
     assert elapsed < 20, elapsed
     assert pidfile.exists(), "child did not start the grandchild before the timeout"
     gc_pid = int(pidfile.read_text())
@@ -127,26 +137,19 @@ def test_timeout_kills_whole_tree(tmp_path):
 
 def test_cancel_kills_tree(tmp_path):
     pidfile = tmp_path / "grandchild.pid"
-    child = textwrap.dedent(
-        f"""
-        import subprocess, sys, time
-        gc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        with open({str(pidfile)!r}, "w") as fh:
-            fh.write(str(gc.pid))
-        time.sleep(60)
-        """
-    )
     cancel = threading.Event()
 
     def trigger():
         deadline = time.monotonic() + 10
         while not pidfile.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+            time.sleep(0.02)
         cancel.set()
 
     threading.Thread(target=trigger, daemon=True).start()
     t0 = time.monotonic()
-    r = _run(tmp_path, [PY, "-c", child], timeout_s=60, cancel=cancel)
+    r = _run(
+        tmp_path, [*PY_FAST, "-c", _spawner(pidfile, "time.sleep(60)")], timeout_s=60, cancel=cancel
+    )
     assert time.monotonic() - t0 < 20
     assert r.exit_code is None
     assert r.timed_out is False
@@ -158,7 +161,7 @@ def test_precancelled_event_returns_quickly(tmp_path):
     cancel = threading.Event()
     cancel.set()
     t0 = time.monotonic()
-    r = _run(tmp_path, [PY, "-c", "import time; time.sleep(60)"], cancel=cancel)
+    r = _run(tmp_path, [*PY_FAST, "-c", "import time; time.sleep(60)"], cancel=cancel)
     assert r.exit_code is None and not r.timed_out
     assert time.monotonic() - t0 < 10
 
@@ -169,7 +172,7 @@ def test_large_stdin_does_not_deadlock(tmp_path):
         "import sys; data = sys.stdin.buffer.read(); "
         "sys.stdout.write(str(len(data))); sys.stderr.buffer.write(data[-6:])"
     )
-    r = _run(tmp_path, [PY, "-c", code], stdin_text=prompt, timeout_s=60)
+    r = _run(tmp_path, [*PY_FAST, "-c", code], stdin_text=prompt, timeout_s=60)
     assert r.exit_code == 0
     assert int((tmp_path / "out.txt").read_text()) == len(prompt.encode("utf-8"))
     assert (tmp_path / "err.txt").read_bytes().decode("utf-8") == "end é"
@@ -177,13 +180,13 @@ def test_large_stdin_does_not_deadlock(tmp_path):
 
 def test_large_stdin_ignored_by_child(tmp_path):
     # The child exits without reading; the writer must swallow the broken pipe.
-    r = _run(tmp_path, [PY, "-c", "print('bye')"], stdin_text="y" * (3 * 1024 * 1024))
+    r = _run(tmp_path, [*PY_FAST, "-c", "print('bye')"], stdin_text="y" * (3 * 1024 * 1024))
     assert r.exit_code == 0
     assert r.start_error is None
 
 
 def test_no_stdin_means_eof(tmp_path):
-    r = _run(tmp_path, [PY, "-c", "import sys; print(repr(sys.stdin.read()))"])
+    r = _run(tmp_path, [*PY_FAST, "-c", "import sys; print(repr(sys.stdin.read()))"])
     assert r.exit_code == 0
     assert (tmp_path / "out.txt").read_text().strip() == "''"
 
@@ -224,7 +227,7 @@ def test_permission_denied_is_start_error(tmp_path):
 
 
 def test_shell_string(tmp_path):
-    r = _run(tmp_path, f'"{PY}" -c "print(6*7)"')
+    r = _run(tmp_path, f'"{PY}" -S -c "print(6*7)"')
     assert r.exit_code == 0
     assert (tmp_path / "out.txt").read_text().strip() == "42"
 
@@ -235,14 +238,16 @@ def test_shell_string_exit_code(tmp_path):
 
 
 def test_shell_flag_with_argv(tmp_path):
-    r = _run(tmp_path, [PY, "-c", "print('a b')"], shell=True)
+    r = _run(tmp_path, [*PY_FAST, "-c", "print('a b')"], shell=True)
     assert r.exit_code == 0
     assert (tmp_path / "out.txt").read_text().strip() == "a b"
 
 
 def test_env_is_passed(tmp_path):
     env = build_env({"AGENT_AB_TEST_VAR": "v1"})
-    r = _run(tmp_path, [PY, "-c", "import os; print(os.environ['AGENT_AB_TEST_VAR'])"], env=env)
+    r = _run(
+        tmp_path, [*PY_FAST, "-c", "import os; print(os.environ['AGENT_AB_TEST_VAR'])"], env=env
+    )
     assert r.exit_code == 0
     assert (tmp_path / "out.txt").read_text().strip() == "v1"
 
@@ -275,12 +280,12 @@ def test_resolve_executable_cmd_shim(tmp_path, monkeypatch):
     bindir.mkdir()
     if IS_WINDOWS:
         shim = bindir / "fakeagent.cmd"
-        shim.write_text(f'@"{PY}" -c "print(\'shim ok\')" %*\r\n')
+        shim.write_text(f'@"{PY}" -S -c "print(\'shim ok\')" %*\r\n')
         # npm also installs an extension-less shell script that Windows cannot launch.
         (bindir / "fakeagent").write_text("#!/bin/sh\necho no\n")
     else:
         shim = bindir / "fakeagent"
-        shim.write_text(f"#!/bin/sh\nexec '{PY}' -c \"print('shim ok')\" \"$@\"\n")
+        shim.write_text(f"#!/bin/sh\nexec '{PY}' -S -c \"print('shim ok')\" \"$@\"\n")
         shim.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
     found = resolve_executable("fakeagent")
@@ -291,7 +296,7 @@ def test_resolve_executable_cmd_shim(tmp_path, monkeypatch):
 
 
 def test_kill_tree_on_finished_process_is_safe(tmp_path):
-    p = subprocess.Popen([PY, "-c", "pass"])
+    p = subprocess.Popen([*PY_FAST, "-c", "pass"])
     p.wait()
     kill_tree(p)  # must not raise
 
@@ -302,20 +307,22 @@ def test_kill_tree_direct(tmp_path):
         if IS_WINDOWS
         else {"start_new_session": True}
     )
-    p = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"], **kw)
+    p = subprocess.Popen([*PY_FAST, "-c", "import time; time.sleep(60)"], **kw)
     kill_tree(p)
     p.wait(timeout=10)
     assert p.returncode is not None
 
 
 def _spawner(pidfile: Path, then: str) -> str:
-    """Child that starts a 60 s grandchild, records its pid, then runs ``then``."""
+    """Child that starts a 60 s grandchild, atomically records its pid, then runs ``then``."""
+    tmp = str(pidfile) + ".tmp"
     return textwrap.dedent(
         f"""
-        import subprocess, sys, time
-        gc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        with open({str(pidfile)!r}, "w") as fh:
+        import os, subprocess, sys, time
+        gc = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(60)"])
+        with open({tmp!r}, "w") as fh:
             fh.write(str(gc.pid))
+        os.replace({tmp!r}, {str(pidfile)!r})
         {then}
         """
     )
@@ -324,7 +331,7 @@ def _spawner(pidfile: Path, then: str) -> str:
 def test_leftovers_killed_after_normal_exit(tmp_path):
     pidfile = tmp_path / "grandchild.pid"
     t0 = time.monotonic()
-    r = _run(tmp_path, [PY, "-c", _spawner(pidfile, "sys.exit(0)")])
+    r = _run(tmp_path, [*PY_FAST, "-c", _spawner(pidfile, "sys.exit(0)")])
     assert r.exit_code == 0 and not r.timed_out
     assert time.monotonic() - t0 < 15
     gc_pid = int(pidfile.read_text())
@@ -335,7 +342,7 @@ def test_leftovers_killed_after_shell_command(tmp_path):
     pidfile = tmp_path / "grandchild.pid"
     script = tmp_path / "spawn.py"
     script.write_text(_spawner(pidfile, "pass"), encoding="utf-8")
-    r = _run(tmp_path, f'"{PY}" "{script}"')
+    r = _run(tmp_path, f'"{PY}" -S "{script}"')
     assert r.exit_code == 0
     assert _wait_dead(int(pidfile.read_text()), 5)
 
@@ -352,7 +359,7 @@ def test_tree_dies_when_the_runner_itself_is_killed(tmp_path):
         from pathlib import Path
         from agent_ab.proc import run_process
         d = Path({str(tmp_path)!r})
-        run_process([{PY!r}, {str(agent)!r}], cwd=d, env=None, timeout_s=60,
+        run_process([{PY!r}, "-S", {str(agent)!r}], cwd=d, env=None, timeout_s=60,
                     stdout_path=d / "o.txt", stderr_path=d / "e.txt")
         """
     )
@@ -360,9 +367,8 @@ def test_tree_dies_when_the_runner_itself_is_killed(tmp_path):
     try:
         deadline = time.monotonic() + 20
         while not pidfile.exists() and time.monotonic() < deadline:
-            time.sleep(0.1)
+            time.sleep(0.02)
         assert pidfile.exists(), "agent did not start"
-        time.sleep(0.2)
         gc_pid = int(pidfile.read_text())
     finally:
         p.kill()  # TerminateProcess: no cleanup code runs in the host
@@ -375,5 +381,5 @@ def test_job_falls_back_when_assignment_fails(tmp_path, monkeypatch):
     from agent_ab import proc as procmod
 
     monkeypatch.setattr(procmod._Job, "assign", lambda self, pid: (self.close(), False)[1])
-    r = _run(tmp_path, [PY, "-c", "import time; time.sleep(60)"], timeout_s=0.5)
+    r = _run(tmp_path, [*PY_FAST, "-c", "import time; time.sleep(60)"], timeout_s=0.15)
     assert r.timed_out  # taskkill path still works
