@@ -73,6 +73,26 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Default `workspace_root`: when the system temp directory is inside the home directory (as
   on Windows), workspaces go to `agent-ab-workspaces` at the root of the home drive.
 
+### Fixed
+
+- `agent_ab.power.sign_flip_p_counts` no longer overflows float64 when more than ~1,024 tasks
+  have non-zero differences, and `PowerPlan.recommendation` now returns `None` (matching text
+  and Markdown output) whenever an effect has no headroom; JSON power output also includes
+  `no_headroom`. `pilot_model` ignores out-of-plan repeat indices, and `agent-ab power`
+  progress lines format negative effects cleanly (`-10 pts`, not `+-10 pts`).
+- `agent_ab.stats`: `paired_summary(..., rng=None)` now matches `rng=0` as documented; public
+  helpers validate `alpha`, `n_boot`, `n_perm`, `z`, `null` and finite `[0, 1]` p-values in
+  `holm`.
+- `claude-code` / `agent_ab.claude`: an empty-string credential override in `env` now clears an
+  inherited environment variable during the pre-run credential check, matching runtime
+  behaviour; `FakeClaude` validates scenario keys inside `sequence` entries.
+- `agent-ab validate --tasks` warns when a `wrong/<name>/` overlay makes no changes to `repo/`,
+  stops promptly between phases on Ctrl-C, and notes truncated `no solution` lists; fixed the
+  partial `wrong/` overlays in `examples/headroom/tasks/bughunt-citations` and
+  `bughunt-loyalty` so each isolates its named bug.
+- HTML report SVG charts widen forest-plot right padding and clamp top scatter labels so
+  extreme intervals and 100%-pass-rate arms do not clip outside the `viewBox`.
+
 ## 0.1.1 - 2026-10-30
 
 ### Added

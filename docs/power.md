@@ -127,6 +127,8 @@ se is the Monte Carlo standard error of each power estimate.
 `trials` counts both arms. With defaults, 10 or 20 tasks almost never detect a 10-point
 improvement.
 
+![Statistical power curves by task count and repeats](figures/power_curves.png)
+
 ## Using a pilot run
 
 A small pilot run tells you how hard your own tasks are for the baseline. Pass its run

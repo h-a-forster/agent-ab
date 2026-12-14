@@ -4,28 +4,38 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
-A/B tests for coding-agent setups: instruction files, skills, models, effort levels and prompts.
+Controlled A/B experiments for coding-agent setups: instruction files, skills, models, effort levels and prompts.
 
-Changes to an agent setup are usually judged from a few runs, and single runs are noisy: the
-same agent can pass a task once and fail it the next time. agent-ab runs the same tasks under
-each configuration, each trial in a fresh workspace, and grades every trial with a hidden
-check the agent never sees. It pairs the configurations task by task and reports the
-pass-rate difference with a confidence interval and a p-value. When the data cannot separate
-the configurations, it says "no detectable difference".
+Changes to a coding-agent setup are usually judged from a handful of ad hoc runs, and single runs
+are noisy: the same agent can pass a task once and fail it the next time. agent-ab runs the same
+task suite under each configuration, isolates every trial in a fresh workspace, and grades every
+trial in a clean copy with hidden checks the agent never sees. It pairs configurations task by
+task (treating tasks, not trials, as the unit of replication) and reports pass-rate differences,
+cost and time ratios, 95% task-bootstrap confidence intervals, and Holm-adjusted paired sign-flip
+p-values. When the data cannot separate the configurations, it says "no detectable difference".
 
-Runs on Linux, macOS and Windows. Python 3.11+, no runtime dependencies.
-
-Example: [Claude Code with and without tests](docs/results.md), 50 tasks on Haiku 5.5, plus
-Haiku 5.5 against Sonnet 5.5. See Findings below.
+- **Zero runtime dependencies.** Python 3.11+, standard library only; Linux, macOS and Windows.
+- **Built-in adapters.** `claude-code`, `codex`, `command` (any CLI), and an offline `mock`
+  adapter for zero-cost testing.
+- **Resumable & audited.** Append-only `trials.jsonl`, config fingerprinting, budget caps,
+  clean-copy diff grading, and built-in power analysis (`agent-ab power`).
 
 ## Findings
 
-From the [example results](docs/results.md). All runs used Claude Code with Python tasks.
-The no-tests experiment was re-run with the clean-copy grader and the fixed
-`feature-uri-resolve` oracle; the other runs predate both
-([limitations](docs/results.md#limitations-of-the-new-runs)).
+From the [example results](docs/results.md). All runs used Claude Code on Python tasks. The
+no-tests re-run used the clean-copy grader and the fixed `feature-uri-resolve` oracle; the
+earlier runs predate both ([limitations](docs/results.md#limitations-of-the-new-runs)).
 
-- **No detectable effect of skipping tests on pass rate.** On Claude Haiku 5.5, 50 tasks x 3 repeats:
+| Experiment | Design | Pass-rate diff (95% CI) | p | Cost ratio (95% CI) | Time ratio (95% CI) | Verdict / caveat |
+|---|---|---:|---:|---:|---:|---|
+| [No-tests vs control](docs/results.md#powered-experiment-no-tests-on-claude-haiku-55) (Haiku 5.5) | 50 tasks × 3 | -2.7 pts [-7.3, +1.3] | 0.40 | ×0.50 [0.40, 0.70] | ×0.64 [0.53, 0.74] | No detectable diff (ceiling: 95.3% baseline) |
+| [No-tests re-run*](docs/results.md#re-run-with-the-current-grader) (Haiku 5.5) | 50 tasks × 3 | -2.7 pts [-6.7, +1.3] | 0.36 | ×0.58 [0.50, 0.65] | ×0.60 [0.53, 0.67] | No detectable diff (*contaminated control) |
+| [No-tests pilot](docs/results.md#pilot-claude-code-with-and-without-tests) (Haiku 4.5) | 10 tasks × 3 | 0.0 pts [-26.7, +23.3] | 1.00 | ×0.56 [0.42, 0.74] | ×0.58 [0.41, 0.86] | Underpowered (wide CI) |
+| [Sonnet 5.5 vs Haiku 5.5](docs/results.md#model-as-the-arm-haiku-55-vs-sonnet-55) | 50 tasks × 1 | +2.0 pts [-4.0, +10.0] | 1.00 | ×3.58 [2.35, 5.55] | ×0.49 [0.39, 0.61] | No detectable diff (underpowered: 1 repeat) |
+
+![Task-paired effects of the published Claude Code A/B experiments: pass-rate difference, cost ratio, and time ratio with 95% task-bootstrap confidence intervals](docs/figures/experiments_summary.png)
+
+- **No detectable effect of skipping tests on pass rate.** On Claude Haiku 5.5, 50 tasks × 3 repeats:
   95.3% with tests, 92.7% without, a difference of -2.7 pts [-7.3, +1.3]. A drop larger than
   about 7 points is unlikely; a small one is not ruled out. Ceiling effects limit this.
   A re-run with the current grader and a newer Claude Code gave the same difference: 96.7% vs
@@ -34,20 +44,20 @@ The no-tests experiment was re-run with the clean-copy grader and the fixed
   was not "task prompt only".
   [Details](docs/results.md#powered-experiment-no-tests-on-claude-haiku-55),
   [re-run](docs/results.md#re-run-with-the-current-grader).
-- **Skipping tests cut the cost by about half.** Cost per trial fell to x0.50 [0.40, 0.70]
-  (re-run x0.58 [0.50, 0.65]) and time to x0.64 [0.53, 0.74] (re-run x0.60 [0.53, 0.67]).
+- **Skipping tests cut the cost by about half.** Cost per trial fell to ×0.50 [0.40, 0.70]
+  (re-run ×0.58 [0.50, 0.65]) and time to ×0.64 [0.53, 0.74] (re-run ×0.60 [0.53, 0.67]).
   The instruction worked: the control wrote tests in 127/150 trials (re-run 149/150), the
   `no-tests` arm in 3/150 (re-run 3/150). The re-run's tests-written, cost and time numbers
   are confounded by that user-level file.
   [Details](docs/results.md#manipulation-check).
 - **Sonnet 5.5 cost 3.6 times as much as Haiku 5.5 per trial for no detectable gain.**
-  Pass rate was 96.0% vs 94.0% (+2.0 pts [-4.0, +10.0]), cost x3.58 [2.35, 5.55], with one
+  Pass rate was 96.0% vs 94.0% (+2.0 pts [-4.0, +10.0]), cost ×3.58 [2.35, 5.55], with one
   repeat per task, so this comparison is underpowered: it cannot rule out a gain of up to 10
-  points for Sonnet. Sonnet took about half the time.
+  points for Sonnet. Sonnet took about half the time (×0.49 [0.39, 0.61]).
   [Details](docs/results.md#model-as-the-arm-haiku-55-vs-sonnet-55).
 - **Separate runs misled us about cost per pass.** The ten-task pilot suggested Sonnet
   was cheaper per pass, but it compared different model generations in separate runs. The
-  paired model experiment reversed this ($0.041 vs $0.144 per pass).
+  paired model experiment reversed this ($0.0410 vs $0.144 per pass).
   [Details](docs/results.md#model-as-the-arm-haiku-55-vs-sonnet-55).
 - **Hard tasks with clear prompts are hard to write.** Haiku 5.5 passed 26/30 on the pilot
   that included 20 deliberately harder tasks, and three of the four failures were unclear
@@ -198,11 +208,14 @@ fake CLI for tests, paired statistics): [docs/api.md](docs/api.md).
 - "No detectable difference" does not mean "no difference". Read the CI: it is the range of
   effects the data is compatible with.
 - Small effects need many tasks: a 10-point difference typically needs around 100 tasks
-  with 3 repeats. Repeats help when the effect is similar across tasks; more tasks help
-  when it varies. Run `agent-ab power` to estimate what you need before spending money.
-  See [docs/power.md](docs/power.md).
+  with 3 repeats (89% simulated power under a homogeneous logit-shift model). Repeats help
+  when the effect is similar across tasks; more tasks help when it varies. Run `agent-ab power`
+  to estimate what you need before spending money. See [docs/power.md](docs/power.md).
 
-Details: [docs/statistics.md](docs/statistics.md).
+![Statistical power by task count and repeats simulated by agent-ab power for +20 pts and +10 pts pass-rate effects](docs/figures/power_curves.png)
+
+Details: [docs/statistics.md](docs/statistics.md). Figures are reproduced from committed data via
+[`docs/figures/generate.py`](docs/figures/generate.py).
 
 ## Open questions
 
