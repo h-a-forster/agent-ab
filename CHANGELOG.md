@@ -20,12 +20,19 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with hidden checks and three to five `wrong/` overlays each. No reference solutions yet and
   not calibrated: no model pass rate has been measured on them.
 - `claude-code` option `isolation`, on by default: each trial gets an empty
-  `CLAUDE_CONFIG_DIR` beside its workspace (removed after the agent exits) and an allow-listed
-  environment (option `pass_env` adds names), and the raw init event is checked for memory or
-  instruction files loaded from outside the workspace. Leaks are recorded in
+  `CLAUDE_CONFIG_DIR` beside its workspace (removed after the agent exits), an allow-listed
+  environment (option `pass_env` adds names), and a leak check covering both the raw init event
+  and an `InstructionsLoaded` hook passed via `--settings` (which logs every loaded instruction
+  file). Leaks are recorded in
   `agent_init.config_leaks`, make the attempt an infrastructure error, and are noted in the
   report. A run refuses to start when `CLAUDE.md`, `AGENTS.md` or similar files exist in the
   workspace root or its parents, or when no credential is set in the environment.
+- `codex` option `isolation` (on by default) and `pass_env`: each trial gets an empty
+  `CODEX_HOME` beside its workspace (removed after the agent exits), an allow-listed
+  environment, a pre-run check for `AGENTS.md` / `.codex/` files in parent directories of the
+  workspace root, a credential check (`OPENAI_API_KEY`, `CODEX_API_KEY` or
+  `AZURE_OPENAI_API_KEY`), and an isolated `PATH` Python warning in `agent-ab validate`.
+- CI job `validate-tasks` running `agent-ab validate ... --tasks` on the example task suite.
 - Adapter hook `check_workspace_root`, and `AgentInvocation.base_env` and `temp_dirs`.
 - `agent-ab run --resume DIR --retry-errors` runs trials whose retries ran out again, with fresh
   retries, keeping everything recorded.

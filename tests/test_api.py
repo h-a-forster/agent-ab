@@ -126,3 +126,29 @@ def test_fake_claude_validates_sequence_entries(tmp_path):
         FakeClaude(tmp_path / "c", sequence="bad")
     with pytest.raises(TypeError, match=r"sequence\[0\]"):
         FakeClaude(tmp_path / "d", sequence=["not-a-dict"])
+
+
+def test_run_instructions_loaded_hook_end_to_end(fake_claude, tmp_path):
+    # Clean: workspace CLAUDE.md loaded through the real InstructionsLoaded hook.
+    clean_fake = fake_claude(
+        instructions_loaded=[{"file_path": "CLAUDE.md", "memory_type": "Project"}],
+        memory_paths={},
+    )
+    r_clean = claude.run(
+        "hi", artifacts=tmp_path / "art-clean", executable=clean_fake.argv, env=AUTH
+    )
+    assert r_clean.failure is None
+    assert r_clean.usage.leak_check == "clean"
+    assert r_clean.usage.agent_init["config_leaks"] == []
+
+    # Leaked: user-level CLAUDE.md loaded through the hook triggers isolation_breach even when
+    # init's memory_paths is clean.
+    leaked_path = os.path.expanduser("~/.claude/CLAUDE.md")
+    leak_fake = fake_claude(
+        instructions_loaded=[{"file_path": leaked_path, "memory_type": "User"}],
+        memory_paths={},
+    )
+    r_leak = claude.run("hi", artifacts=tmp_path / "art-leak", executable=leak_fake.argv, env=AUTH)
+    assert r_leak.failure == "isolation_breach"
+    assert r_leak.usage.leak_check == "leaked"
+    assert r_leak.usage.agent_init["config_leaks"] == ["instructions_loaded.user: ~/.../CLAUDE.md"]

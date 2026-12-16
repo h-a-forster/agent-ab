@@ -16,16 +16,28 @@ from agent_ab.adapters import command as command_mod
 from agent_ab.adapters.claude_code import (
     _AUTH_ENV,
     INIT_FILE,
+    INSTRUCTIONS_LOG_FILE,
+    INSTRUCTIONS_SETTINGS_FILE,
     SYSTEM_PROMPT_FILE,
     ClaudeCodeAdapter,
     config_dir,
     find_init,
     instruction_files_above,
+    instruction_leaks,
     parse_result_text,
+    read_instructions_loaded,
     scrub_init,
     summarise_init,
 )
-from agent_ab.adapters.codex import CodexAdapter, parse_events
+from agent_ab.adapters.codex import (
+    _AUTH_ENV as _CODEX_AUTH_ENV,
+)
+from agent_ab.adapters.codex import (
+    CodexAdapter,
+    codex_home_dir,
+    codex_instruction_files_above,
+    parse_events,
+)
 from agent_ab.adapters.command import CommandAdapter, _expand, _read_usage_file
 from agent_ab.adapters.mock import MockAdapter
 from agent_ab.errors import AdapterError, ConfigError
@@ -116,7 +128,21 @@ def test_claude_minimal_argv(tmp_path):
         "--permission-mode",
         "bypassPermissions",
         "--strict-mcp-config",
+        "--settings",
+        str(tmp_path / "art" / INSTRUCTIONS_SETTINGS_FILE),
     ]
+    settings = json.loads((tmp_path / "art" / INSTRUCTIONS_SETTINGS_FILE).read_text("utf-8"))
+    assert "InstructionsLoaded" in settings["hooks"]
+
+
+def test_claude_settings_not_injected_when_user_passes_settings_or_unisolated(tmp_path):
+    argv_custom = claude_argv(tmp_path, args=("--settings", "custom.json"))
+    assert argv_custom.count("--settings") == 1
+    assert "custom.json" in argv_custom
+    argv_unisolated = claude_argv(
+        tmp_path, options={"executable": "definitely-not-a-real-claude", "isolation": False}
+    )
+    assert "--settings" not in argv_unisolated
 
 
 def test_claude_all_options_argv(tmp_path):
@@ -157,6 +183,8 @@ def test_claude_all_options_argv(tmp_path):
         "--strict-mcp-config",
         "--append-system-prompt-file",
         str(tmp_path / "art" / SYSTEM_PROMPT_FILE),
+        "--settings",
+        str(tmp_path / "art" / INSTRUCTIONS_SETTINGS_FILE),
         "--debug",
     ]
     assert (tmp_path / "art" / SYSTEM_PROMPT_FILE).read_text(encoding="utf-8") == "Be brief."
@@ -761,6 +789,95 @@ def test_claude_transcript_of_another_workspace_is_not_a_breach(tmp_path):
     assert u.leak_check == "clean" and u.infra_error is None
 
 
+def test_claude_instructions_loaded_hook_detects_leaks_and_clean(tmp_path):
+    ws = tmp_path / "ws"
+    art = tmp_path / "art"
+    ws.mkdir(exist_ok=True)
+    art.mkdir(exist_ok=True)
+    outside = str(Path.home() / ".claude" / "CLAUDE.md")
+    inside = str(ws / "CLAUDE.md")
+    log = art / INSTRUCTIONS_LOG_FILE
+
+    # Workspace-only instruction file with empty memory_paths -> clean.
+    log.write_text(
+        json.dumps({"file_path": inside, "memory_type": "Project"}) + "\n", encoding="utf-8"
+    )
+    assert read_instructions_loaded(log) == [{"file_path": inside, "memory_type": "Project"}]
+    assert instruction_leaks(read_instructions_loaded(log), [ws]) == []
+    # Even without memory_paths in init, a clean hook log verifies isolation.
+    no_mem_init = json.dumps({"type": "system", "subtype": "init", "model": "m"}) + "\n"
+    u = claude_parse(tmp_path, no_mem_init)
+    assert u.leak_check == "clean" and u.infra_error is None
+
+    # A parent/user CLAUDE.md reported by the hook is caught even when init memory_paths is clean.
+    log.write_text(
+        json.dumps({"file_path": inside, "memory_type": "Project"})
+        + "\n"
+        + json.dumps({"file_path": outside, "memory_type": "User"})
+        + "\n",
+        encoding="utf-8",
+    )
+    u = claude_parse(tmp_path, stream_with_init(memory_paths={}))
+    assert u.leak_check == "leaked"
+    assert u.isolation_breach
+    assert u.agent_init["config_leaks"] == ["instructions_loaded.user: ~/.../CLAUDE.md"]
+    assert "isolation breach" in u.infra_error and str(Path.home()) not in u.infra_error
+
+    # With isolation = false, the leak is recorded without failing the trial.
+    spec_off = AgentSpec(adapter="claude-code", options={"isolation": False})
+    u_off = ClaudeCodeAdapter().parse(
+        make_ctx(tmp_path, spec_off), proc_result(tmp_path, stream_with_init(memory_paths={}))
+    )
+    assert u_off.leak_check == "leaked" and not u_off.isolation_breach and u_off.infra_error is None
+    assert u_off.agent_init["config_leaks"] == ["instructions_loaded.user: ~/.../CLAUDE.md"]
+
+    # Even when init event is absent, a hook leak still triggers isolation_breach.
+    u_no_init = claude_parse(tmp_path, fixture("claude_success.json"))
+    assert u_no_init.leak_check == "leaked" and u_no_init.isolation_breach
+
+
+def test_instructions_hook_script_handles_valid_and_malformed_stdin(tmp_path):
+    from agent_ab.adapters.claude_code import _HOOK_SCRIPT
+
+    log = tmp_path / "sub" / "loaded.jsonl"
+    payload = json.dumps(
+        {
+            "file_path": str(tmp_path / "CLAUDE.md"),
+            "memory_type": "Project",
+            "load_reason": "session_start",
+            "cwd": str(tmp_path),
+            "ignored": 123,
+        }
+    )
+    r = subprocess.run(
+        [sys.executable, "-I", str(_HOOK_SCRIPT), str(log)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+    records = read_instructions_loaded(log)
+    assert records == [
+        {
+            "file_path": str(tmp_path / "CLAUDE.md"),
+            "memory_type": "Project",
+            "load_reason": "session_start",
+            "cwd": str(tmp_path),
+        }
+    ]
+    # Malformed stdin never crashes or prints anything.
+    r_bad = subprocess.run(
+        [sys.executable, "-I", str(_HOOK_SCRIPT), str(log)],
+        input="not json",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_bad.returncode == 0 and r_bad.stdout == "" and r_bad.stderr == ""
+    assert len(read_instructions_loaded(log)) == 1
+
+
 def fake_cli(tmp_path, body: str) -> str:
     path = tmp_path / "fake-cli"
     path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
@@ -876,6 +993,8 @@ def codex_build(tmp_path, **kw):
     assert CodexAdapter().validate(spec) == []
     inv = CodexAdapter().build(make_ctx(tmp_path, spec, prompt="P"))
     assert inv.stdin == "P"
+    for path in inv.temp_dirs:  # as the runner does after the agent exits
+        path.rmdir()
     return inv.argv
 
 
@@ -945,6 +1064,11 @@ def test_codex_argv_combinations(tmp_path, bypass, sandbox, model, effort, ignor
         ({"options": {"sandbox": "full"}}, "sandbox"),
         ({"options": {"bypass_sandbox": True, "sandbox": "read-only"}}, "mutually exclusive"),
         ({"options": {"ignore_user_config": "true"}}, "ignore_user_config"),
+        ({"options": {"isolation": "yes"}}, "isolation"),
+        ({"options": {"pass_env": "FOO"}}, "pass_env"),
+        ({"options": {"pass_env": ["A=1"]}}, "pass_env"),
+        ({"options": {"pass_env": ["FOO"], "isolation": False}}, "only applies"),
+        ({"env": {"codex_home": "/x"}}, "CODEX_HOME"),
         ({"options": {"price_input_per_mtok": -1}}, "price_input_per_mtok"),
         ({"options": {"price_output_per_mtok": "2"}}, "price_output_per_mtok"),
         ({"options": {"permission_mode": "plan"}}, "unknown option"),
@@ -1053,6 +1177,110 @@ def test_codex_no_events_nonzero_exit_is_infra(tmp_path):
 def test_codex_empty_output_exit_zero():
     u = parse_events("", "", 0, {})
     assert u.infra_error is None and u.turns is None and u.cost_usd is None
+
+
+# --------------------------------------------------------------------------- codex isolation
+
+
+def test_codex_isolation_env_and_home_dir(tmp_path, monkeypatch):
+    venv = tmp_path / "venv"
+    venv_bin = venv / ("Scripts" if os.name == "nt" else "bin")
+    other = tmp_path / "tools"
+    monkeypatch.setenv("PATH", os.pathsep.join([str(venv_bin), str(other)]))
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    for name in (
+        "CODEX_HOME",
+        "CODEX_SQLITE_HOME",
+        "ANTHROPIC_API_KEY",
+        "CLAUDECODE",
+        "PYTHONHOME",
+    ):
+        monkeypatch.setenv(name, "leaked")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADER", "ok")
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("MY_TOOL_HOME", "kept")
+    spec = AgentSpec(
+        adapter="codex",
+        env={"EXTRA": "1"},
+        options={"executable": "x-codex", "pass_env": ["my_tool_home"]},
+    )
+    assert CodexAdapter().validate(spec) == []
+    ctx = make_ctx(tmp_path, spec)
+    inv = CodexAdapter().build(ctx)
+
+    base_env = {k.upper(): v for k, v in inv.base_env.items()}
+    for name in (
+        "CODEX_HOME",
+        "CODEX_SQLITE_HOME",
+        "ANTHROPIC_API_KEY",
+        "CLAUDECODE",
+        "PYTHONHOME",
+    ):
+        assert name not in base_env
+    assert "VIRTUAL_ENV" not in base_env
+    assert base_env["PATH"] == str(other)
+    assert base_env["OPENAI_API_KEY"] == "sk-test"
+    assert base_env["OPENAI_CUSTOM_HEADER"] == "ok"
+    assert base_env["LC_ALL"] == "C"
+    assert base_env["MY_TOOL_HOME"] == "kept"
+    home = codex_home_dir(ctx.workspace)
+    assert inv.env == {"EXTRA": "1", "CODEX_HOME": str(home)}
+    assert inv.temp_dirs == [home] and home.is_dir() and not any(home.iterdir())
+    assert home.parent == ctx.workspace.parent
+
+
+def test_codex_isolation_off_inherits_environment(tmp_path):
+    spec = AgentSpec(adapter="codex", options={"executable": "x-codex", "isolation": False})
+    inv = CodexAdapter().build(make_ctx(tmp_path, spec))
+    assert inv.base_env is None and inv.temp_dirs == [] and "CODEX_HOME" not in inv.env
+
+
+def test_codex_isolation_needs_a_credential(monkeypatch):
+    for name in _CODEX_AUTH_ENV:
+        monkeypatch.delenv(name, raising=False)
+    adapter = CodexAdapter()
+
+    def problem(**kw):
+        options = {"executable": sys.executable, **kw.pop("options", {})}
+        return adapter.check_available(AgentSpec(adapter="codex", options=options, **kw))
+
+    assert "saved login" in problem()
+    assert problem(options={"isolation": False}) is None
+    assert problem(env={"OPENAI_API_KEY": "sk-test"}) is None
+    monkeypatch.setenv("CODEX_API_KEY", "sk-codex")
+    assert problem() is None
+    monkeypatch.delenv("CODEX_API_KEY")
+    assert problem(env={"AZURE_OPENAI_API_KEY": "az-key"}) is None
+
+
+def test_codex_isolation_refuses_instruction_files_above_workspaces(tmp_path):
+    adapter = CodexAdapter()
+    spec = AgentSpec(adapter="codex")
+    root = tmp_path / "a" / "b"
+    above = set(codex_instruction_files_above(tmp_path))
+    assert set(codex_instruction_files_above(root)) == above
+    dot_codex = tmp_path / "a" / ".codex"
+    dot_codex.mkdir(parents=True)
+    (tmp_path / "a" / "AGENTS.md").write_text("x", encoding="utf-8")
+    (dot_codex / "config.toml").write_text("", encoding="utf-8")
+    found = set(codex_instruction_files_above(root)) - above
+    assert found == {tmp_path / "a" / "AGENTS.md", dot_codex / "config.toml"}
+    message = adapter.check_workspace_root(spec, root)
+    assert str(tmp_path / "a" / "AGENTS.md") in message and "workspace_root" in message
+    off = AgentSpec(adapter="codex", options={"isolation": False})
+    assert adapter.check_workspace_root(off, root) is None
+
+
+def test_codex_isolated_python_warnings(tmp_path, monkeypatch):
+    adapter = CodexAdapter()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setenv("PATH", str(empty))
+    warns = adapter.check_warnings(AgentSpec(adapter="codex"))
+    assert len(warns) == 1 and "no 'python'" in warns[0]
+    assert adapter.check_warnings(AgentSpec(adapter="codex", options={"isolation": False})) == []
 
 
 # --------------------------------------------------------------------------- command
@@ -1436,7 +1664,8 @@ def test_claude_batch_shim_rejects_unsafe_artifacts_path(tmp_path, windows):
         ClaudeCodeAdapter().build(ctx)
 
 
-def test_codex_batch_shim_checked(tmp_path, windows):
+def test_codex_batch_shim_checked(tmp_path, windows, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")  # isolation needs a credential
     shim = str(fake_shim(tmp_path, "codex.cmd"))
     a = CodexAdapter()
     assert a.check_available(AgentSpec(adapter="codex", options={"executable": shim})) is None

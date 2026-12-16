@@ -198,22 +198,23 @@ With `isolation = true` (the default) each trial gets:
   anything runs, agent-ab refuses to start if `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
   `.claude/CLAUDE.md`, `.claude/rules`, `.claude/skills`, `.claude/agents` or
   `.claude/commands` exists in the workspace root or any of its parents.
-- **A leak check.** In the raw init event (before it is scrubbed), every path under
-  `memory_paths`, and every path naming a `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or
-  `.claude/rules` file, must lie inside the workspace or its config directory. Anything else is
+- **A leak check.** Each isolated trial passes an `InstructionsLoaded` hook via `--settings`
+  (unless `--settings` is already in `args`) that logs every loaded instruction file to
+  `instructions_loaded.jsonl` in the attempt directory. In both that log and the raw init event
+  (before it is scrubbed), every path under `memory_paths`, every `InstructionsLoaded`
+  `file_path`, and every path naming a `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or
+  `.claude/rules` file must lie inside the workspace or its config directory. Anything else is
   recorded in `agent_init.config_leaks`, reduced to the key and the last path component (for
-  example `memory_paths.auto: ~/.../memory`), and makes the attempt an infrastructure error
-  excluded from the statistics. A leak comes from the machine, so it is not retried, and three
+  example `memory_paths.auto: ~/.../memory` or `instructions_loaded.user: ~/.../CLAUDE.md`),
+  and makes the attempt an infrastructure error excluded from the statistics. A leak comes from
+  the machine, so it is not retried, and three
   breaches with no graded trial of their arm since, counted across sessions, stop the run: no new
   trials start, agents already running finish and are recorded, and `agent-ab run` exits 1. A run
   that ends with fewer also exits 1 and says to resume. Finished trials are kept. Fix the leak
   and resume: breached trials run again, whatever `max_retries` says, and a breach that recurs
   stops the run again. The report notes arms with leaks. `leak_check` on each record says whether
-  the check ran: without an init event holding `memory_paths` it is `unverified`, never clean, and the report counts
-  those trials. The init event does not list every file Claude Code loads (2.1.308 listed only the
-  auto-memory directory, and `config_leaks` stayed empty with a parent directory's
-  `.claude/CLAUDE.md` loaded), so the check catches a foreign config directory but cannot
-  prove that nothing else was loaded; the three measures above are what keep user files out.
+  the check ran: without an init event holding `memory_paths` and without an
+  `InstructionsLoaded` log it is `unverified`, never clean, and the report counts those trials.
 
 An empty config directory has no saved login, so an isolated agent authenticates from the
 environment. agent-ab refuses to start unless `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
@@ -257,6 +258,8 @@ codex exec --json --skip-git-repo-check --ephemeral -C <workspace>
 | `sandbox` | options | `"workspace-write"` | `--sandbox`: `read-only`, `workspace-write` or `danger-full-access`. |
 | `bypass_sandbox` | options | `false` | Use `--dangerously-bypass-approvals-and-sandbox`. Excludes `sandbox`. Only inside a container or VM. |
 | `ignore_user_config` | options | `false` | `--ignore-user-config`. |
+| `isolation` | options | `true` | Empty `CODEX_HOME` directory and allow-listed environment per trial, plus a pre-run check of the workspace root's parents. |
+| `pass_env` | options | `[]` | Names of further environment variables to pass to an isolated agent. |
 | `price_input_per_mtok` | options | none | USD per million uncached input tokens. |
 | `price_cached_input_per_mtok` | options | none | USD per million cached input tokens. |
 | `price_output_per_mtok` | options | none | USD per million output tokens. |
@@ -266,7 +269,16 @@ them cost is unknown, cost ratios are not computed and `budget_usd` has no effec
 
 Notes:
 
-- Set `ignore_user_config = true` so your local Codex configuration does not affect the arms.
+- With `isolation = true` (the default), each trial gets an empty `CODEX_HOME` beside its
+  workspace (`<workspace>.codex-home`, removed after the agent exits) and an allow-listed
+  environment (`OPENAI_*`, `CODEX_API_KEY`, `AZURE_OPENAI_*`, OS/locale/proxy basics;
+  `VIRTUAL_ENV` is stripped from `PATH`). Because an empty `CODEX_HOME` has no saved login,
+  agent-ab requires `OPENAI_API_KEY`, `CODEX_API_KEY` or `AZURE_OPENAI_API_KEY` in the
+  environment or `[agent.env]` (or set `isolation = false`). Before running, agent-ab refuses
+  to start if `AGENTS.md`, `AGENTS.override.md` or `.codex/` instructions/config exist in the
+  workspace root or any of its parents.
+- Set `ignore_user_config = true` as well if you also want `--ignore-user-config` passed to
+  the CLI.
 - On Windows, if commands fail with a sandbox helper error, add
   `args = ["-c", "windows.sandbox=unelevated"]`.
 
