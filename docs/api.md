@@ -72,7 +72,7 @@ property is `None` for a clean run, else one of `FAILURES`:
 Transcript helpers: `iter_events(path)`, `assistant_texts(events)`, `tool_uses(events)`,
 `parse_output(stdout, stderr="", exit_code=0) -> AgentUsage`. Isolation helpers, for studies
 that launch the CLI themselves: `isolated_env`, `instruction_files_above`, `find_init`,
-`scrub_init`, `summarise_init`, `config_leaks`.
+`scrub_init`, `summarise_init`, `config_leaks`, `instruction_leaks`.
 
 ## `agent_ab.testing` and `agent_ab.pytest_plugin`
 
@@ -87,7 +87,8 @@ passing test says nothing about a real agent.
   `config_dir`, `config_dir_empty`.
 - Scenario keys and defaults are in `SCENARIO_KEYS`: `result`, `cost_usd`, `turns`, token
   counts, `subtype`, `is_error`, `api_error_status`, `exit_code`, `stderr`, `delay_s`, `edits`
-  (files written into the working directory), `tool_uses`, `memory_paths`, `init`,
+  (files written into the working directory), `tool_uses`, `memory_paths`,
+  `instructions_loaded`, `init`,
   `skip_init`, `raw_stdout`, `version`, `model`, and `sequence` (per-call overrides, the last
   repeating). Unknown keys raise `TypeError`.
 

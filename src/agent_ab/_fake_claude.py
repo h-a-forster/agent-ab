@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -34,6 +35,7 @@ DEFAULTS = {
     "edits": {},  # {relative path: text} written into the working directory
     "tool_uses": [],  # [{"name": "Bash", "input": {...}, "parent": None}] before the reply
     "memory_paths": None,  # init's memory_paths; default: inside CLAUDE_CONFIG_DIR (clean)
+    "instructions_loaded": [],  # paths or dicts fired through --settings InstructionsLoaded hooks
     "init": {},  # extra or replaced fields of the init event
     "skip_init": False,  # print no init event
     "raw_stdout": None,  # print this instead of a transcript (garbage, truncated JSON, ...)
@@ -52,6 +54,43 @@ def _arg(argv: list[str], name: str) -> str | None:
 def _emit(event: dict) -> None:
     sys.stdout.write(json.dumps(event) + "\n")
     sys.stdout.flush()
+
+
+def _fire_instructions_hooks(settings_path: str | None, items: list) -> None:
+    if not settings_path or not items:
+        return
+    try:
+        data = json.loads(Path(settings_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    entries = (data.get("hooks") or {}).get("InstructionsLoaded") or []
+    commands: list[str] = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            for hook in entry.get("hooks") or []:
+                if isinstance(hook, dict) and hook.get("type") == "command":
+                    cmd = hook.get("command")
+                    if isinstance(cmd, str) and cmd.strip():
+                        commands.append(cmd)
+    if not commands:
+        return
+    for item in items:
+        payload = (
+            {"file_path": item, "memory_type": "Project"} if isinstance(item, str) else dict(item)
+        )
+        fp = payload.get("file_path")
+        if (
+            isinstance(fp, str)
+            and fp
+            and not os.path.isabs(fp)
+            and not fp.startswith(("~/", "~\\"))
+        ):
+            payload["file_path"] = str(Path(os.getcwd(), fp))
+        payload.setdefault("hook_event_name", "InstructionsLoaded")
+        payload.setdefault("cwd", os.getcwd())
+        raw = json.dumps(payload)
+        for cmd in commands:
+            subprocess.run(cmd, shell=True, input=raw, text=True, check=False)
 
 
 def main(argv: list[str]) -> int:
@@ -86,6 +125,7 @@ def main(argv: list[str]) -> int:
 
     if s["delay_s"]:
         time.sleep(float(s["delay_s"]))
+    _fire_instructions_hooks(_arg(args, "--settings"), s["instructions_loaded"])
     for rel, content in s["edits"].items():
         path = Path(os.getcwd(), rel)
         path.parent.mkdir(parents=True, exist_ok=True)

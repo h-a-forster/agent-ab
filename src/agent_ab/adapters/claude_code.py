@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -86,6 +87,10 @@ _ABSOLUTE_PATH = re.compile(r"^(?:/|~[/\\]|\\\\|[A-Za-z]:[/\\])")
 # allow-listed environment, and a check of its init event for memory loaded from elsewhere.
 
 CONFIG_DIR_SUFFIX = ".claude-config"
+INSTRUCTIONS_SETTINGS_FILE = "isolation_settings.json"
+INSTRUCTIONS_LOG_FILE = "instructions_loaded.jsonl"
+_HOOK_SCRIPT = Path(__file__).resolve().parent.parent / "_instructions_hook.py"
+_INSTRUCTIONS_LOG_LIMIT = 2 * 1024 * 1024
 
 # Passed through to an isolated agent (names compared case-insensitively). Everything else is
 # dropped, e.g. what a parent Claude Code session sets (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT,
@@ -235,6 +240,80 @@ def config_leaks(event: Mapping[str, Any], allowed: Sequence[Path]) -> list[str]
                 found.add(f"{key}: {_describe(value)}"[:_MAX_TEXT])
 
     walk(event, "")
+    return sorted(found)[:_MAX_LIST]
+
+
+def _hook_command(log_path: Path) -> str:
+    """Shell command invoking ``_instructions_hook.py`` across POSIX shells, Git Bash and cmd."""
+    if os.name == "nt":
+
+        def quote(p: str) -> str:
+            return '"' + p.replace("\\", "/").replace('"', '\\"') + '"'
+
+        return f"{quote(sys.executable)} -I {quote(str(_HOOK_SCRIPT))} {quote(str(log_path))}"
+    return shlex.join([sys.executable, "-I", str(_HOOK_SCRIPT), str(log_path)])
+
+
+def _write_instructions_hook_settings(artifacts: Path) -> Path:
+    """Write a Claude Code ``--settings`` file that logs every ``InstructionsLoaded`` event."""
+    artifacts.mkdir(parents=True, exist_ok=True)
+    log_path = artifacts / INSTRUCTIONS_LOG_FILE
+    settings = {
+        "hooks": {
+            "InstructionsLoaded": [
+                {
+                    "matcher": "",
+                    "hooks": [{"type": "command", "command": _hook_command(log_path)}],
+                }
+            ]
+        }
+    }
+    path = artifacts / INSTRUCTIONS_SETTINGS_FILE
+    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return path
+
+
+def _has_settings_arg(args: Sequence[str]) -> bool:
+    return any(a == "--settings" or a.startswith("--settings=") for a in args)
+
+
+def read_instructions_loaded(path: Path) -> list[dict[str, Any]] | None:
+    """Read JSONL records written by ``_instructions_hook.py``, or None if the log is absent."""
+    if not path.is_file():
+        return None
+    text = read_head(path, _INSTRUCTIONS_LOG_LIMIT)
+    records: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            records.append(obj)
+    return records
+
+
+def instruction_leaks(events: Iterable[Mapping[str, Any]], allowed: Sequence[Path]) -> list[str]:
+    """Instruction files reported by ``InstructionsLoaded`` hooks outside ``allowed``.
+
+    Returns sorted, path-scrubbed entries such as ``"instructions_loaded.user: ~/.../CLAUDE.md"``.
+    """
+    roots = {str(r) for r in allowed} | {os.path.realpath(r) for r in allowed}
+    found: set[str] = set()
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        fp = event.get("file_path")
+        if _is_path(fp) and not any(_inside(fp, r) for r in roots):
+            mem = event.get("memory_type")
+            if isinstance(mem, str) and mem.strip():
+                label = f"instructions_loaded.{mem.strip().lower()}"
+            else:
+                label = "instructions_loaded"
+            found.add(f"{label}: {_describe(fp)}"[:_MAX_TEXT])
     return sorted(found)[:_MAX_LIST]
 
 
@@ -635,7 +714,12 @@ class ClaudeCodeAdapter(Adapter):
     def version(self, spec: AgentSpec) -> str | None:
         return probe_version(spec, "claude")  # prints e.g. "2.1.296 (Claude Code)"
 
-    def _argv(self, spec: AgentSpec, exe: str, system_prompt_file: str | None) -> list[str]:
+    def _argv(
+        self,
+        spec: AgentSpec,
+        exe: str,
+        system_prompt_file: str | None,
+    ) -> list[str]:
         o = spec.options
         argv = [exe, "-p", "--output-format"]
         # stream-json needs --verbose; it is what exposes the init event.
@@ -681,6 +765,10 @@ class ClaudeCodeAdapter(Adapter):
             path.write_text(o["append_system_prompt"], encoding="utf-8", newline="")
             system_prompt_file = str(path)
         argv = self._argv(spec, _resolve(exe) or exe, system_prompt_file)
+        if o.get("isolation", True) and not _has_settings_arg(spec.args):
+            settings_file = str(_write_instructions_hook_settings(ctx.artifacts))
+            cut = len(argv) - len(spec.args)
+            argv = [*argv[:cut], "--settings", settings_file, *argv[cut:]]
         check_batch_argv(argv)
         # The prompt goes on stdin: no argv length limits or Windows quoting pitfalls.
         files = [Path(system_prompt_file)] if system_prompt_file is not None else []
@@ -708,14 +796,39 @@ class ClaudeCodeAdapter(Adapter):
             # Best effort: a missing init event leaves the fields unknown.
             with contextlib.suppress(Exception):
                 self._capture_init(ctx, result, usage)
+        else:
+            with contextlib.suppress(Exception):
+                self._check_instructions_hook(ctx, usage)
         return usage
 
     @staticmethod
-    def _capture_init(ctx: TrialContext, result: ProcResult, usage: AgentUsage) -> None:
+    def _apply_leaks(leaks: list[str], *, checked: bool, isolated: bool, usage: AgentUsage) -> None:
+        usage.leak_check = "leaked" if leaks else "clean" if checked else "unverified"
+        if leaks and isolated and usage.infra_error is None:
+            shown = "; ".join(leaks[:5]) + ("; ..." if len(leaks) > 5 else "")
+            usage.infra_error = (
+                "isolation breach: the agent loaded memory or instructions from outside its "
+                f"workspace and private config directory ({shown}); see agent.stdout"
+            )
+            usage.isolation_breach = True
+
+    @classmethod
+    def _check_instructions_hook(cls, ctx: TrialContext, usage: AgentUsage) -> None:
+        isolated = ctx.spec.options.get("isolation", True)
+        hook_events = read_instructions_loaded(ctx.artifacts / INSTRUCTIONS_LOG_FILE)
+        if hook_events is None:
+            return
+        allowed = [ctx.workspace, config_dir(ctx.workspace)] if isolated else [ctx.workspace]
+        leaks = instruction_leaks(hook_events, allowed)
+        cls._apply_leaks(leaks, checked=True, isolated=isolated, usage=usage)
+
+    @classmethod
+    def _capture_init(cls, ctx: TrialContext, result: ProcResult, usage: AgentUsage) -> None:
         # Read from the front: stdout is tail-limited above, and a long run would push the
         # init event out of the tail.
         event = find_init(read_head(result.stdout_path, _HEAD_LIMIT))
         if event is None:
+            cls._check_instructions_hook(ctx, usage)
             return
         # From the raw event: init.json and the summary have no absolute paths left to check.
         isolated = ctx.spec.options.get("isolation", True)
@@ -733,17 +846,13 @@ class ClaudeCodeAdapter(Adapter):
                 )
             return
         allowed = [ctx.workspace, config_dir(ctx.workspace)] if isolated else [ctx.workspace]
-        leaks = config_leaks(event, allowed)
-        # memory_paths is what the check reads: with it gone or renamed, nothing was checked.
-        checked = isinstance(event.get("memory_paths"), Mapping)
-        usage.leak_check = "leaked" if leaks else "clean" if checked else "unverified"
-        if leaks and isolated and usage.infra_error is None:
-            shown = "; ".join(leaks[:5]) + ("; ..." if len(leaks) > 5 else "")
-            usage.infra_error = (
-                "isolation breach: the agent loaded memory or instructions from outside its "
-                f"workspace and private config directory ({shown}); see agent.stdout"
-            )
-            usage.isolation_breach = True
+        init_leaks = config_leaks(event, allowed)
+        hook_events = read_instructions_loaded(ctx.artifacts / INSTRUCTIONS_LOG_FILE)
+        hook_leaks = instruction_leaks(hook_events, allowed) if hook_events is not None else []
+        leaks = sorted(set(init_leaks) | set(hook_leaks))[:_MAX_LIST]
+        # memory_paths or an InstructionsLoaded hook log is what the check reads.
+        checked = isinstance(event.get("memory_paths"), Mapping) or hook_events is not None
+        cls._apply_leaks(leaks, checked=checked, isolated=isolated, usage=usage)
         usage.agent_init = {**summarise_init(scrub_init(event)), "config_leaks": leaks}
         usage.agent_version = usage.agent_init.get("claude_code_version")
         ctx.artifacts.mkdir(parents=True, exist_ok=True)

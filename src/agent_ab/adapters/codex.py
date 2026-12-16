@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
 from agent_ab.adapters.base import (
@@ -14,9 +16,16 @@ from agent_ab.adapters.base import (
     probe_version,
     read_text,
 )
-from agent_ab.adapters.claude_code import _int, _looks_like_infra, _tail
+from agent_ab.adapters.claude_code import (
+    _int,
+    _isolated_python_warning,
+    _looks_like_infra,
+    _norm,
+    _tail,
+)
 from agent_ab.adapters.command import _check_bool, _is_number, _resolve
 from agent_ab.model import AgentInvocation, AgentSpec, AgentUsage, ProcResult, TrialContext
+from agent_ab.proc import build_env
 
 SANDBOXES: frozenset[str] = frozenset({"read-only", "workspace-write", "danger-full-access"})
 # Which levels a model accepts varies; this is the union across current and older models.
@@ -41,6 +50,76 @@ _SANDBOX_BROKEN = re.compile(
     r"|setup refresh had errors|orchestrator_helper",
     re.IGNORECASE,
 )
+
+# ---- isolation (option ``isolation``, on by default)
+#
+# Codex reads user-level configuration, instructions and login state from ``~/.codex`` (or
+# CODEX_HOME), walks parent directories for AGENTS.md / AGENTS.override.md / .codex files, and
+# inherits the environment. An isolated trial gets an empty CODEX_HOME beside its workspace,
+# an allow-listed environment, and a pre-run check of the workspace root's parents.
+
+CODEX_HOME_SUFFIX = ".codex-home"
+
+_ENV_ALLOW = frozenset(
+    {
+        # operating system and locale
+        "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "OS",
+        "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+        "USERNAME", "USERDOMAIN", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LANGUAGE", "TZ",
+        "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE", "PUBLIC",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "PSMODULEPATH",
+        "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+        # network and certificates
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS",
+        "NODE_USE_SYSTEM_CA", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        # credentials and API provider
+        "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID",
+        "OPENAI_ORGANIZATION", "OPENAI_PROJECT", "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT",
+    }
+)  # fmt: skip
+_ENV_ALLOW_PREFIXES = ("LC_", "OPENAI_", "AZURE_OPENAI_")
+_AUTH_ENV = ("OPENAI_API_KEY", "CODEX_API_KEY", "AZURE_OPENAI_API_KEY")
+_ANCESTOR_FILES = (
+    "AGENTS.md",
+    "AGENTS.override.md",
+    ".codex/AGENTS.md",
+    ".codex/AGENTS.override.md",
+    ".codex/config.toml",
+    ".codex/skills",
+)
+
+
+def codex_home_dir(workspace: Path) -> Path:
+    """The private CODEX_HOME of an isolated trial: a sibling of its workspace."""
+    return workspace.with_name(workspace.name + CODEX_HOME_SUFFIX)
+
+
+def isolated_codex_env(environ: Mapping[str, str], extra: Iterable[str] = ()) -> dict[str, str]:
+    """The allow-listed part of ``environ`` for Codex, plus the names in ``extra``.
+
+    Strips ``VIRTUAL_ENV`` (and its ``bin``/``Scripts`` directory from ``PATH``), ``CODEX_HOME``,
+    ``CODEX_SQLITE_HOME``, and unrelated variables or credentials.
+    """
+    allow = _ENV_ALLOW | {name.upper() for name in extra}
+    env = {
+        k: v
+        for k, v in environ.items()
+        if k.upper() in allow or k.upper().startswith(_ENV_ALLOW_PREFIXES)
+    }
+    venv = next((v for k, v in environ.items() if k.upper() == "VIRTUAL_ENV" and v), None)
+    path_key = next((k for k in env if k.upper() == "PATH"), None)
+    if venv and path_key and "VIRTUAL_ENV" not in allow:
+        drop = {_norm(os.path.join(venv, d)) for d in ("bin", "Scripts")}
+        parts = env[path_key].split(os.pathsep)
+        env[path_key] = os.pathsep.join(p for p in parts if p and _norm(p) not in drop)
+    return env
+
+
+def codex_instruction_files_above(root: Path) -> list[Path]:
+    """Instruction and configuration files Codex would load from ``root`` and its parents."""
+    root = Path(root).resolve()
+    return [d / rel for d in (root, *root.parents) for rel in _ANCESTOR_FILES if (d / rel).exists()]
 
 
 def _error_text(event: Mapping[str, Any]) -> str:
@@ -151,7 +230,15 @@ class CodexAdapter(Adapter):
 
     name = "codex"
     option_keys = frozenset(
-        {"executable", "sandbox", "ignore_user_config", "bypass_sandbox", *_PRICES}
+        {
+            "executable",
+            "sandbox",
+            "ignore_user_config",
+            "bypass_sandbox",
+            "isolation",
+            "pass_env",
+            *_PRICES,
+        }
     )
 
     def validate(self, spec: AgentSpec) -> list[str]:
@@ -169,8 +256,23 @@ class CodexAdapter(Adapter):
             problems.append(f"option 'sandbox' must be one of {', '.join(sorted(SANDBOXES))}")
         problems += _check_bool(o, "ignore_user_config")
         problems += _check_bool(o, "bypass_sandbox")
+        problems += _check_bool(o, "isolation")
         if o.get("bypass_sandbox") is True and "sandbox" in o:
             problems.append("options 'sandbox' and 'bypass_sandbox' are mutually exclusive")
+        isolated = o.get("isolation", True) is True
+        if "pass_env" in o:
+            names = o["pass_env"]
+            if not isinstance(names, list) or not all(
+                isinstance(n, str) and n.strip() and "=" not in n for n in names
+            ):
+                problems.append("option 'pass_env' must be a list of environment variable names")
+            elif not isolated:
+                problems.append("option 'pass_env' only applies with isolation = true")
+        if isolated and any(k.upper() == "CODEX_HOME" for k in spec.env):
+            problems.append(
+                "env sets CODEX_HOME, which isolation replaces with an empty "
+                "directory per trial; set isolation = false to use your own"
+            )
         for key in _PRICES:
             if key in o and not (_is_number(o[key]) and o[key] >= 0):
                 problems.append(f"option {key!r} must be a non-negative number")
@@ -186,7 +288,46 @@ class CodexAdapter(Adapter):
             )
         # The workspace path is only known per attempt; build() checks it.
         issue = batch_argv_issue(self._argv(spec, resolved, None))
-        return f"codex: {issue}" if issue else None
+        if issue:
+            return f"codex: {issue}"
+        return self._auth_problem(spec) if spec.options.get("isolation", True) else None
+
+    @staticmethod
+    def _auth_problem(spec: AgentSpec) -> str | None:
+        env = {
+            k.upper(): v
+            for k, v in isolated_codex_env(os.environ, spec.options.get("pass_env", ())).items()
+        }
+        env.update({k.upper(): v for k, v in spec.env.items()})
+        if any(env.get(n) for n in _AUTH_ENV):
+            return None
+        return (
+            "codex: isolation (on by default) gives each trial an empty CODEX_HOME "
+            "directory, so the agent cannot use your saved login. Set one of "
+            f"{', '.join(_AUTH_ENV)} in the environment or in [agent.env], "
+            "or set isolation = false"
+        )
+
+    def check_workspace_root(self, spec: AgentSpec, root: Path) -> str | None:
+        if not spec.options.get("isolation", True):
+            return None
+        found = codex_instruction_files_above(root)
+        if not found:
+            return None
+        return (
+            "codex: Codex would load these from the parents of the workspaces "
+            f"under {root}: {', '.join(str(f) for f in found)}. Move them, set "
+            "workspace_root elsewhere, or set isolation = false"
+        )
+
+    def check_warnings(self, spec: AgentSpec) -> list[str]:
+        if not spec.options.get("isolation", True):
+            return []
+        base = isolated_codex_env(os.environ, spec.options.get("pass_env", ()))
+        env = build_env(spec.env, base=base)
+        path_val = next((v for k, v in env.items() if k.upper() == "PATH"), None)
+        warning = _isolated_python_warning(path_val, env)
+        return [warning] if warning else []
 
     def version(self, spec: AgentSpec) -> str | None:
         return probe_version(spec, "codex")  # prints e.g. "codex-cli 0.46.0"
@@ -213,11 +354,18 @@ class CodexAdapter(Adapter):
         return argv
 
     def build(self, ctx: TrialContext) -> AgentInvocation:
-        spec = ctx.spec
-        exe = spec.options.get("executable", "codex")
+        spec, o = ctx.spec, ctx.spec.options
+        exe = o.get("executable", "codex")
         argv = self._argv(spec, _resolve(exe) or exe, str(ctx.workspace))
         check_batch_argv(argv)
-        return AgentInvocation(argv=argv, env=dict(spec.env), stdin=ctx.prompt, cwd=ctx.workspace)
+        inv = AgentInvocation(argv=argv, env=dict(spec.env), stdin=ctx.prompt, cwd=ctx.workspace)
+        if o.get("isolation", True):
+            home = codex_home_dir(ctx.workspace)
+            home.mkdir()
+            inv.base_env = isolated_codex_env(os.environ, o.get("pass_env", ()))
+            inv.env["CODEX_HOME"] = str(home)
+            inv.temp_dirs.append(home)
+        return inv
 
     def parse(self, ctx: TrialContext, result: ProcResult) -> AgentUsage:
         if result.start_error:
